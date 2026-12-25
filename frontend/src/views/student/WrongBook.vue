@@ -1,0 +1,126 @@
+<template>
+  <div>
+    <h2 class="page-title">错题本</h2>
+    <div v-if="error" class="alert error">{{ error }}</div>
+
+    <div class="tabs">
+      <button class="tab" :class="{ active: mastered === '' }" @click="setTab('')">全部</button>
+      <button class="tab" :class="{ active: mastered === false }" @click="setTab(false)">待练</button>
+      <button class="tab" :class="{ active: mastered === true }" @click="setTab(true)">已掌握</button>
+      <div class="grow"></div>
+      <span class="tag">共 {{ total }} 题</span>
+      <span class="tag warn">待练 {{ pending }}</span>
+      <button class="link-action" @click="load"><Icon name="refresh" :size="15" /> 刷新</button>
+    </div>
+    <div class="muted small mb16">
+      错题在阅卷完成后自动归集，按知识点分组；标记已掌握后不再出现在待练列表，但仍保留在错题本中可查。
+    </div>
+
+    <div v-for="(items, kp) in grouped" :key="kp" class="card">
+      <div class="card-title">{{ kp }}（{{ items.length }} 题）</div>
+      <table>
+        <thead><tr><th>题目</th><th>错误归因</th><th>状态</th><th class="right">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="it in items" :key="it.id">
+            <td style="max-width:420px"><span class="muted small">#{{ it.questionId }}</span></td>
+            <td>{{ it.attribution || '—' }}</td>
+            <td>
+              <span class="tag" :class="it.masteredFlag ? 'success' : 'warn'">
+                {{ it.masteredFlag ? '已掌握' : '待练' }}
+              </span>
+            </td>
+            <td class="right nowrap">
+              <button class="small" @click="open(it)">详情</button>
+              <button class="small" @click="toggle(it)">{{ it.masteredFlag ? '取消标记' : '标记已掌握' }}</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div v-if="!total && !loading" class="card">
+      <EmptyState icon="wrong" text="暂无错题" hint="阅卷完成后答错的题目会自动归集到这里" />
+    </div>
+
+    <div v-if="detail" class="modal-backdrop" @click.self="detail = null">
+      <div class="modal">
+        <div class="modal-title">错题详情</div>
+        <div class="field"><label>题干</label><div class="stem">{{ detail.stem }}</div></div>
+        <div v-if="detail.options" class="field">
+          <label>选项</label>
+          <div v-for="o in parseOptions(detail.options)" :key="o.key" class="muted">
+            {{ o.key }}. {{ o.content }}
+          </div>
+        </div>
+        <div class="field"><label>标准答案</label><div>{{ fmtAnswer(detail.standardAnswer) }}</div></div>
+        <div v-if="detail.analysis" class="field"><label>解析</label><div class="stem">{{ detail.analysis }}</div></div>
+        <div v-if="detail.attribution" class="field"><label>错误归因</label><div>{{ detail.attribution }}</div></div>
+        <div class="modal-footer"><button @click="detail = null">关闭</button></div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, onMounted } from 'vue'
+import api from '@/api'
+import Icon from '@/components/Icon.vue'
+import EmptyState from '@/components/EmptyState.vue'
+
+const grouped = ref({})
+const total = ref(0)
+const pending = ref(0)
+const mastered = ref('')
+const loading = ref(false)
+const error = ref('')
+const detail = ref(null)
+
+function parseOptions(o) {
+  if (Array.isArray(o)) return o
+  try { return JSON.parse(o) } catch (e) { return [] }
+}
+function fmtAnswer(a) {
+  return Array.isArray(a) ? a.join('、') : a
+}
+
+function setTab(v) {
+  mastered.value = v
+  load()
+}
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const params = {}
+    if (mastered.value !== '') params.mastered = mastered.value
+    const r = await api.get('/wrong-items', params)
+    grouped.value = r.groupedByKp || {}
+    total.value = r.total
+    pending.value = r.pendingCount
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function open(it) {
+  try {
+    detail.value = await api.get(`/wrong-items/${it.id}`)
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function toggle(it) {
+  try {
+    await api.put(`/wrong-items/${it.id}/mastered`, { mastered: !it.masteredFlag })
+    load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+onMounted(load)
+</script>

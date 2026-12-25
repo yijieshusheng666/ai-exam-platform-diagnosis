@@ -1,0 +1,63 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /
+
+spring:
+  application:
+    name: ai-exam-platform
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:ai_exam_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:123456}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 50
+      minimum-idle: 5
+      connection-timeout: 10000
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: always
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+# ---------------------------------------------------------------------
+# 模型调用统一适配层配置（第六章（四）模型调用约定）
+#   provider: local   本地启发式实现，离线可运行（默认）
+#            remote  调用 OpenAI 兼容接口的大模型服务
+#            none    关闭模型，主观题转纯人工评分，归因段落为空（对应 AC-19 降级）
+# ---------------------------------------------------------------------
+aiexam:
+  model:
+    provider: ${MODEL_PROVIDER:local}
+    remote:
+      base-url: ${MODEL_BASE_URL:https://api.openai.com/v1}
+      api-key: ${MODEL_API_KEY:}
+      model: ${MODEL_NAME:gpt-4o-mini}
+      timeout-ms: 20000
+  security:
+    token-secret: ${TOKEN_SECRET:ai-exam-platform-hmac-secret-2026}
+    token-ttl-hours: 12
+    login-max-fail: 5
+    login-lock-minutes: 30
+  seed:
+    enabled: true
+
+logging:
+  level:
+    root: INFO
+    com.aiexam: INFO
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
