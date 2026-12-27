@@ -1,5 +1,9 @@
 package com.aiexam.module.exam.service;
 
+import com.aiexam.module.grading.mapper.GradingMapper;
+import com.aiexam.module.grading.entity.Grading;
+import com.aiexam.module.exam.mapper.MakeupRequestMapper;
+import com.aiexam.module.exam.entity.MakeupRequest;
 import com.aiexam.common.BizException;
 import com.aiexam.common.JsonUtils;
 import com.aiexam.common.enums.FlowStatus;
@@ -50,6 +54,8 @@ import java.util.stream.Collectors;
 @Service
 public class ExamService {
 
+    private final MakeupRequestMapper makeupMapper;
+    private final GradingMapper gradingMapper;
     private final ExamMapper examMapper;
     private final ExamClassMapper examClassMapper;
     private final ExamSessionMapper examSessionMapper;
@@ -63,7 +69,8 @@ public class ExamService {
     private final AuditService auditService;
     private final StatusLogService statusLogService;
 
-    public ExamService(ExamMapper examMapper,
+    public ExamService(GradingMapper gradingMapper,
+                       MakeupRequestMapper makeupMapper, ExamMapper examMapper,
                        ExamClassMapper examClassMapper,
                        ExamSessionMapper examSessionMapper,
                        ExamSnapshotQuestionMapper snapshotQuestionMapper,
@@ -75,6 +82,8 @@ public class ExamService {
                        DataScopeService dataScopeService,
                        AuditService auditService,
                        StatusLogService statusLogService) {
+        this.makeupMapper = makeupMapper;
+        this.gradingMapper = gradingMapper;
         this.examMapper = examMapper;
         this.examClassMapper = examClassMapper;
         this.examSessionMapper = examSessionMapper;
@@ -133,6 +142,7 @@ public class ExamService {
         examMapper.insert(exam);
 
         for (Long classId : req.getClassIds().stream().distinct().toList()) {
+            dataScopeService.assertClassReadable(user, classId);
             ClassInfo ci = classInfoMapper.selectById(classId);
             if (ci == null) {
                 throw new BizException("班级不存在: " + classId);
@@ -218,6 +228,44 @@ public class ExamService {
         return exam;
     }
 
+    public Exam lockExam(Long id) {
+        Exam exam = examMapper.selectOne(new LambdaQueryWrapper<Exam>().eq(Exam::getId, id).last("FOR UPDATE"));
+        if (exam == null) throw BizException.notFound("考试不存在");
+        return exam;
+    }
+
+    public Exam requireReadable(Long id) {
+        Exam exam = requireExam(id);
+        CurrentUser user = UserContext.require();
+        if (user.isStudent()) {
+            assertStudentInExamClasses(id, user.getClassId());
+        } else if (user.isTeacher()) {
+            Set<Long> ids = dataScopeService.readableClassIds(user);
+            if (examClassIds(id).stream().noneMatch(ids::contains)) {
+                auditService.recordDenied("EXAM_SCOPE", "EXAM", id, Map.of("actor", user.getId()), null);
+                throw BizException.forbidden("无权访问该考试");
+            }
+        }
+        return exam;
+    }
+
+    public void assertManageAll(Long id) {
+        CurrentUser user = UserContext.require();
+        if (user.isTeacher()) {
+            List<Long> ids = examClassIds(id);
+            if (ids.isEmpty()) throw BizException.forbidden("考试未关联班级");
+            for (Long cid : ids) dataScopeService.assertClassReadable(user, cid);
+        }
+    }
+
+    public ExamSnapshotQuestion snapshotQuestion(Long examId, Long questionId) {
+        ExamSnapshotQuestion q = snapshotQuestionMapper.selectOne(new LambdaQueryWrapper<ExamSnapshotQuestion>()
+                .eq(ExamSnapshotQuestion::getExamId, examId)
+                .eq(ExamSnapshotQuestion::getQuestionId, questionId));
+        if (q == null) throw BizException.notFound("该题不属于本次考试");
+        return q;
+    }
+
     public ExamVO getVo(Long id) {
         Exam exam = requireExam(id);
         ExamVO vo = new ExamVO();
@@ -235,7 +283,7 @@ public class ExamService {
         vo.setScorePublished(exam.getScorePublished());
         vo.setCreatorId(exam.getCreatorId());
         vo.setCreatedAt(exam.getCreatedAt());
-        vo.setTotalScore(paper.getTotalScore());
+
 
         List<ExamClass> ecs = examClassMapper.selectList(new LambdaQueryWrapper<ExamClass>()
                 .eq(ExamClass::getExamId, id));
@@ -247,7 +295,9 @@ public class ExamService {
         }
 
         List<ExamSnapshotQuestion> snapshot = snapshotQuestionMapper.selectList(
-                new LambdaQueryWrapper<ExamSnapshotQuestion>().eq(ExamSnapshotQuestion::getExamId, id));
+                new LambdaQueryWrapper<ExamSnapshotQuestion>().select(ExamSnapshotQuestion::getScore)
+                        .eq(ExamSnapshotQuestion::getExamId, id));
+        vo.setTotalScore(snapshot.stream().mapToInt(ExamSnapshotQuestion::getScore).sum());
         vo.setQuestionCount(snapshot.size());
 
         CurrentUser user = UserContext.get();
@@ -258,6 +308,8 @@ public class ExamService {
                     .last("LIMIT 1"));
             if (session != null) {
                 vo.setSessionId(session.getId());
+                vo.setSubmitType(session.getSubmitType());
+                if (Boolean.TRUE.equals(exam.getScorePublished())) vo.setMyScore(session.getTotalScore());
                 vo.setSessionStatus(session.getStatus());
                 vo.setSessionStartedAt(session.getStartedAt());
                 vo.setSessionDeadlineAt(session.getDeadlineAt());
@@ -377,9 +429,26 @@ public class ExamService {
     /** 成绩确认发布（发布前学生不可见）。 */
     @Transactional
     public void publishScores(Long examId) {
-        Exam exam = requireExam(examId);
+        Exam exam = lockExam(examId);
+        assertManageAll(examId);
         if (Boolean.TRUE.equals(exam.getScorePublished())) {
             return;
+        }
+        var sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
+                .eq(ExamSession::getExamId, examId));
+        if (sessions.isEmpty() || sessions.stream().anyMatch(s -> "IN_PROGRESS".equals(s.getStatus()))) {
+            throw BizException.conflict("暂无交卷记录或仍有学生作答中，不能发布成绩");
+        }
+        long expected = sessions.size() * snapshotQuestionMapper.selectCount(new LambdaQueryWrapper<ExamSnapshotQuestion>()
+                .eq(ExamSnapshotQuestion::getExamId, examId));
+        long completed = gradingMapper.selectCount(new LambdaQueryWrapper<Grading>()
+                .in(Grading::getSessionId, sessions.stream().map(ExamSession::getId).toList())
+                .isNotNull(Grading::getFinalScore));
+        if (expected == 0 || completed != expected) throw BizException.conflict("仍有题目未评分，不能发布成绩");
+        if (makeupMapper.selectCount(new LambdaQueryWrapper<MakeupRequest>()
+                .eq(MakeupRequest::getExamId, examId)
+                .eq(MakeupRequest::getStatus, "PENDING")) > 0) {
+            throw BizException.conflict("请先处理待审核的补交申请");
         }
         exam.setScorePublished(true);
         examMapper.updateById(exam);

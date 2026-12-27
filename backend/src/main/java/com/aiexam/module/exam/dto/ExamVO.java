@@ -27,6 +27,12 @@ public class ExamVO {
 
     /** 当前用户在该考试下的会话状态（学生端使用） */
     private Long sessionId;
+    private java.math.BigDecimal myScore;
+    private String submitType;
+    public java.math.BigDecimal getMyScore() { return myScore; }
+    public void setMyScore(java.math.BigDecimal value) { myScore = value; }
+    public String getSubmitType() { return submitType; }
+    public void setSubmitType(String value) { submitType = value; }
     private String sessionStatus;
     private LocalDateTime sessionStartedAt;
     private LocalDateTime sessionDeadlineAt;

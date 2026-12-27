@@ -82,13 +82,14 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import api from '@/api'
 import { auth } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const exams = ref([])
-const examId = ref('')
+const examId = ref(Number(useRoute().query.examId) || '')
 const report = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -116,7 +117,7 @@ async function load() {
 
 onMounted(async () => {
   try {
-    exams.value = await api.get('/exams')
+    exams.value = (await api.get('/exams')).filter(e => e.scorePublished && e.sessionId)
   } catch (e) { /* 忽略 */ }
   load()
 })

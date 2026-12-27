@@ -110,6 +110,7 @@ public class PracticeService {
      * 拓展层（已掌握为主，练较难题）。
      */
     public Map<String, Object> suggestLayer(Long studentId, Long examId) {
+        dataScopeService.assertStudentReadable(UserContext.require(), studentId);
         List<Diagnosis> list = examId == null
                 ? diagnosisService.latestDiagnoses(studentId)
                 : diagnosisService.diagnosesOf(examId, studentId);
@@ -424,7 +425,10 @@ public class PracticeService {
             qw.eq(Practice::getPracticeType, practiceType);
         }
         qw.orderByDesc(Practice::getId);
-        return practiceMapper.selectList(qw);
+        if (user.isStudent()) qw.eq(Practice::getStatus, "CONFIRMED");
+        List<Practice> results = practiceMapper.selectList(qw);
+        if (user.isStudent()) results.forEach(p -> p.setLayer(null));
+        return results;
     }
 
     /** 练习详情。系统不自动向学生展示分层标签：学生端不返回 layer 字段。 */
@@ -435,6 +439,7 @@ public class PracticeService {
         }
         CurrentUser user = UserContext.require();
         if (user.isStudent()) {
+            if (!"CONFIRMED".equals(p.getStatus())) throw BizException.forbidden("练习尚未下发");
             if (!Objects.equals(p.getStudentId(), user.getId())) {
                 throw BizException.forbidden("无权访问他人练习");
             }
@@ -508,6 +513,7 @@ public class PracticeService {
         if (!Objects.equals(p.getStudentId(), user.getId())) {
             throw BizException.forbidden("只能作答本人的练习");
         }
+        if (!"CONFIRMED".equals(p.getStatus())) throw BizException.conflict("练习尚未下发");
 
         List<PracticeQuestion> pqs = practiceQuestionMapper.selectList(
                 new LambdaQueryWrapper<PracticeQuestion>()

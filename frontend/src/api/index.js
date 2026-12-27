@@ -20,7 +20,13 @@ async function request(method, path, body, options = {}) {
     payload = JSON.stringify(body)
   }
 
-  const res = await fetch(BASE + path, { method, headers, body: payload })
+  let res
+  try {
+    res = await fetch(BASE + path, { method, headers, body: payload,
+      signal: AbortSignal.timeout(path.endsWith('/answers') || path.endsWith('/heartbeat') ? 10000 : 90000) })
+  } catch (e) {
+    throw new Error(e.name === 'TimeoutError' ? '请求超时，请重试' : '网络连接失败，请检查网络后重试')
+  }
   let json
   try {
     json = await res.json()
@@ -28,7 +34,7 @@ async function request(method, path, body, options = {}) {
     throw new Error(`服务响应异常（HTTP ${res.status}）`)
   }
   if (json.code !== 0) {
-    if (json.code === 401) {
+    if (json.code === 401 && t && t === token() && path !== '/auth/login') {
       localStorage.removeItem('ai_exam_token')
       localStorage.removeItem('ai_exam_user')
       if (!location.pathname.startsWith('/login')) location.href = '/login'

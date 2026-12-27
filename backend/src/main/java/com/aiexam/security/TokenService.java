@@ -25,7 +25,12 @@ public class TokenService {
 
     public TokenService(@Value("${aiexam.security.token-secret}") String secret,
                         @Value("${aiexam.security.token-ttl-hours:12}") long ttlHours) {
-        this.secret = secret.getBytes(StandardCharsets.UTF_8);
+        if (secret.isBlank()) {
+            this.secret = new byte[32];
+            new java.security.SecureRandom().nextBytes(this.secret);
+        } else {
+            this.secret = secret.getBytes(StandardCharsets.UTF_8);
+        }
         this.ttlMillis = ttlHours * 3600_000L;
     }
 

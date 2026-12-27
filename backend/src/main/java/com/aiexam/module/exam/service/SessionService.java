@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.security.SecureRandom;
@@ -55,6 +56,7 @@ public class SessionService {
     private static final long OFFLINE_THRESHOLD_SEC = 60;
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    private final TransactionTemplate transactions;
     private final ExamSessionMapper examSessionMapper;
     private final AnswerMapper answerMapper;
     private final BehaviorLogMapper behaviorLogMapper;
@@ -64,7 +66,7 @@ public class SessionService {
     private final AuditService auditService;
     private final StatusLogService statusLogService;
 
-    public SessionService(ExamSessionMapper examSessionMapper,
+    public SessionService(TransactionTemplate transactions, ExamSessionMapper examSessionMapper,
                           AnswerMapper answerMapper,
                           BehaviorLogMapper behaviorLogMapper,
                           ExamService examService,
@@ -72,6 +74,7 @@ public class SessionService {
                           DataScopeService dataScopeService,
                           AuditService auditService,
                           StatusLogService statusLogService) {
+        this.transactions = transactions;
         this.examSessionMapper = examSessionMapper;
         this.answerMapper = answerMapper;
         this.behaviorLogMapper = behaviorLogMapper;
@@ -93,14 +96,15 @@ public class SessionService {
         if (!user.isStudent()) {
             throw BizException.forbidden("仅学生可开始作答");
         }
-        Exam exam = examService.requireExam(examId);
+        Exam exam = examService.lockExam(examId);
+        if (Boolean.TRUE.equals(exam.getScorePublished())) throw BizException.conflict("成绩已发布，考试已关闭");
         examService.assertStudentInExamClasses(examId, user.getClassId());
 
         LocalDateTime now = LocalDateTime.now();
         if (now.isBefore(exam.getStartAt())) {
             throw BizException.conflict("考试尚未开始");
         }
-        if (now.isAfter(exam.getEndAt())) {
+        if (!now.isBefore(exam.getEndAt())) {
             throw BizException.conflict("考试窗口已结束");
         }
 
@@ -172,7 +176,7 @@ public class SessionService {
      */
     public ExamPaperVO getPaperForAnswer(Long examId) {
         CurrentUser user = UserContext.require();
-        Exam exam = examService.requireExam(examId);
+        Exam exam = examService.requireReadable(examId);
         LocalDateTime now = LocalDateTime.now();
 
         ExamPaperVO vo = new ExamPaperVO();
@@ -214,8 +218,13 @@ public class SessionService {
         vo.setStartedAt(session.getStartedAt());
         vo.setDeadlineAt(session.getDeadlineAt());
         vo.setSessionStatus(session.getStatus());
-        long remaining = Math.max(0, Duration.between(now, session.getDeadlineAt()).getSeconds());
+        long remaining = Math.max(0, (Duration.between(now, session.getDeadlineAt()).toMillis() + 999) / 1000);
         vo.setRemainingSeconds(remaining);
+        if (!"IN_PROGRESS".equals(session.getStatus()) || !now.isBefore(session.getDeadlineAt())) {
+            vo.setContentAvailable(false);
+            vo.setUnavailableReason("作答已结束，请返回考试列表查看交卷状态");
+            return vo;
+        }
 
         List<ExamSnapshotQuestion> snapshot = examService.snapshotQuestions(examId);
         int totalScore = snapshot.stream().mapToInt(ExamSnapshotQuestion::getScore).sum();
@@ -294,15 +303,10 @@ public class SessionService {
     @Transactional
     public Answer saveAnswer(Long sessionId, Long questionId, Object content,
                              Boolean marked, Integer durationSec) {
-        ExamSession session = requireOwnSession(sessionId);
+        ExamSession session = lockOwnSession(sessionId);
         assertAnswering(session);
 
-        Map<Long, ExamSnapshotQuestion> snapshot = examService.snapshotQuestions(session.getExamId())
-                .stream().collect(Collectors.toMap(ExamSnapshotQuestion::getQuestionId, s -> s));
-        ExamSnapshotQuestion sq = snapshot.get(questionId);
-        if (sq == null) {
-            throw BizException.notFound("该题不属于本次考试");
-        }
+        ExamSnapshotQuestion sq = examService.snapshotQuestion(session.getExamId(), questionId);
 
         Object normalized = translateToOriginal(session, sq, content);
 
@@ -384,7 +388,7 @@ public class SessionService {
      */
     @Transactional
     public Map<String, Object> heartbeat(Long sessionId) {
-        ExamSession session = requireOwnSession(sessionId);
+        ExamSession session = lockOwnSession(sessionId);
         LocalDateTime now = LocalDateTime.now();
         if (session.getLastHeartbeatAt() != null) {
             long gap = Duration.between(session.getLastHeartbeatAt(), now).getSeconds();
@@ -402,7 +406,7 @@ public class SessionService {
         session.setLastHeartbeatAt(now);
         examSessionMapper.updateById(session);
 
-        long remaining = Math.max(0, Duration.between(now, session.getDeadlineAt()).getSeconds());
+        long remaining = Math.max(0, (Duration.between(now, session.getDeadlineAt()).toMillis() + 999) / 1000);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("sessionId", sessionId);
         result.put("serverTime", now);
@@ -422,7 +426,7 @@ public class SessionService {
      */
     @Transactional
     public Map<String, Object> submit(Long sessionId, List<AnswerPayload> clientAnswers, String submitType) {
-        ExamSession session = requireOwnSession(sessionId);
+        ExamSession session = lockOwnSession(sessionId);
 
         // 幂等：已交卷则直接返回
         if (!"IN_PROGRESS".equals(session.getStatus())) {
@@ -435,6 +439,13 @@ public class SessionService {
             return idempotent;
         }
 
+        boolean expired = !LocalDateTime.now().isBefore(session.getDeadlineAt());
+        if (expired) {
+            submitType = "AUTO";
+            clientAnswers = null; // 到时只采用截止前已落库的答案
+        } else if (!Boolean.TRUE.equals(examService.requireExam(session.getExamId()).getAllowEarlySubmit())) {
+            throw BizException.conflict("本场考试不允许提前交卷，到时将自动提交");
+        }
         List<Answer> serverAnswers = answerMapper.selectList(new LambdaQueryWrapper<Answer>()
                 .eq(Answer::getSessionId, sessionId));
         Map<Long, Answer> serverMap = serverAnswers.stream()
@@ -541,12 +552,7 @@ public class SessionService {
     public Answer saveAnswerForMakeup(Long sessionId, Long questionId, Object content,
                                       Boolean marked, Integer durationSec) {
         ExamSession session = requireSession(sessionId);
-        Map<Long, ExamSnapshotQuestion> snapshot = examService.snapshotQuestions(session.getExamId())
-                .stream().collect(Collectors.toMap(ExamSnapshotQuestion::getQuestionId, s -> s));
-        ExamSnapshotQuestion sq = snapshot.get(questionId);
-        if (sq == null) {
-            throw BizException.notFound("该题不属于本次考试");
-        }
+        ExamSnapshotQuestion sq = examService.snapshotQuestion(session.getExamId(), questionId);
         Object normalized = translateToOriginal(session, sq, content);
         saveAnswerInternal(session, sq, normalized, marked, durationSec);
         return answerMapper.selectOne(new LambdaQueryWrapper<Answer>()
@@ -605,7 +611,7 @@ public class SessionService {
      */
     @Transactional
     public BehaviorLog reportBehavior(Long sessionId, String type, Map<String, Object> detail) {
-        ExamSession session = requireOwnSession(sessionId);
+        ExamSession session = lockOwnSession(sessionId);
         BehaviorLog bl = new BehaviorLog();
         bl.setSessionId(session.getId());
         bl.setType(type);
@@ -652,7 +658,23 @@ public class SessionService {
         return session;
     }
 
+    private ExamSession lockSession(Long id) {
+        ExamSession session = examSessionMapper.selectOne(new LambdaQueryWrapper<ExamSession>()
+                .eq(ExamSession::getId, id).last("FOR UPDATE"));
+        if (session == null) throw BizException.notFound("作答会话不存在");
+        return session;
+    }
+
+    ExamSession lockOwnSession(Long id) {
+        ExamSession session = lockSession(id);
+        dataScopeService.assertSessionReadable(UserContext.require(), session.getStudentId(), id);
+        return session;
+    }
+
     private void assertAnswering(ExamSession session) {
+        if (!LocalDateTime.now().isBefore(session.getDeadlineAt())) {
+            throw BizException.conflict("作答时间已结束");
+        }
         if (!"IN_PROGRESS".equals(session.getStatus())) {
             throw BizException.conflict("会话已交卷，无法继续作答");
         }
@@ -712,16 +734,26 @@ public class SessionService {
     // 断线续答：恢复作答进度
     // ------------------------------------------------------------------
 
+    static Object displayAnswer(List<String> order, Object original) {
+        if (order == null || original == null) return original;
+        if (original instanceof List<?> keys) {
+            return keys.stream().map(key -> displayAnswer(order, key)).toList();
+        }
+        int index = order.indexOf(original);
+        return index < 0 ? original : String.valueOf((char) ('A' + index));
+    }
+
     /** 恢复作答进度：返回已保存的答案与标记，供断线后补传核对。 */
     public Map<String, Object> resumeState(Long sessionId) {
         ExamSession session = requireOwnSession(sessionId);
+        var order = readOptionOrder(session);
         List<Answer> answers = answerMapper.selectList(new LambdaQueryWrapper<Answer>()
                 .eq(Answer::getSessionId, sessionId));
         List<Map<String, Object>> items = new ArrayList<>();
         for (Answer a : answers) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("questionId", a.getQuestionId());
-            m.put("content", JsonUtils.toAny(a.getContent()));
+            m.put("content", displayAnswer(order.get(a.getQuestionId()), JsonUtils.toAny(a.getContent())));
             m.put("marked", a.getMarked());
             m.put("answeredAt", a.getAnsweredAt());
             m.put("durationSec", a.getDurationSec());
@@ -733,10 +765,28 @@ public class SessionService {
         result.put("startedAt", session.getStartedAt());
         result.put("deadlineAt", session.getDeadlineAt());
         result.put("remainingSeconds", Math.max(0,
-                Duration.between(LocalDateTime.now(), session.getDeadlineAt()).getSeconds()));
+                (Duration.between(LocalDateTime.now(), session.getDeadlineAt()).toMillis() + 999) / 1000));
         result.put("offlineSeconds", session.getOfflineSeconds());
         result.put("answers", items);
         return result;
+    }
+
+    public List<Map<String, Object>> scoreDetails(Long sessionId) {
+        ExamSession session = requireOwnSession(sessionId);
+        if (visibleTotalScore(session) == null) throw BizException.conflict("成绩尚未发布");
+        var scores = gradingService.gradingsOfSession(sessionId).stream()
+                .collect(Collectors.toMap(g -> g.getQuestionId(), g -> g));
+        var order = readQuestionOrder(session);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (var q : examService.snapshotQuestions(session.getExamId())) {
+            var g = scores.get(q.getQuestionId());
+            if (g == null) continue;
+            items.add(Map.of("questionId", q.getQuestionId(), "seq", order.indexOf(q.getQuestionId()) + 1,
+                    "stem", q.getStem(), "fullScore", q.getScore(), "score", g.getFinalScore(),
+                    "comment", Objects.toString(g.getComment(), "")));
+        }
+        items.sort(java.util.Comparator.comparingInt(m -> (int) m.get("seq")));
+        return items;
     }
 
     /** 考试会话总分（仅成绩发布后对学生可见）。 */
@@ -771,7 +821,6 @@ public class SessionService {
     }
 
     /** 到时自动交卷：倒计时归零自动交卷，未答题按零分计，记录自动交卷标记（AC-08）。 */
-    @Transactional
     public int autoSubmitExpired() {
         LocalDateTime now = LocalDateTime.now();
         List<ExamSession> expired = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
@@ -780,8 +829,13 @@ public class SessionService {
         int count = 0;
         for (ExamSession session : expired) {
             try {
-                submitInternalWithoutOwnerCheck(session, "AUTO");
-                count++;
+                Boolean submitted = transactions.execute(tx -> {
+                    ExamSession current = lockSession(session.getId());
+                    if (!"IN_PROGRESS".equals(current.getStatus())) return false;
+                    submitInternalWithoutOwnerCheck(current, "AUTO");
+                    return true;
+                });
+                if (Boolean.TRUE.equals(submitted)) count++;
             } catch (Exception e) {
                 log.error("自动交卷失败 sessionId={}", session.getId(), e);
             }
@@ -806,6 +860,10 @@ public class SessionService {
                 Map.of("submitType", submitType));
 
         gradingService.autoGradeSession(session.getId());
+        Exam exam = examService.requireExam(session.getExamId());
+        if ("IN_PROGRESS".equals(exam.getStatus())) {
+            examService.updateStatus(exam.getId(), FlowStatus.GRADING.name(), "到时自动交卷");
+        }
     }
 
     /** 考试结束后把会话标记为已过期（用于统计）。 */

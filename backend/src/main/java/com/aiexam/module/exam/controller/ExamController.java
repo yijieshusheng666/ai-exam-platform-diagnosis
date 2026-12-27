@@ -46,6 +46,7 @@ public class ExamController {
     @GetMapping("/{id}")
     @RequireRole({Role.STUDENT, Role.TEACHER, Role.RESEARCH_LEADER, Role.ACADEMIC_ADMIN, Role.SYS_ADMIN})
     public ApiResponse<ExamVO> detail(@PathVariable Long id) {
+        examService.requireReadable(id);
         return ApiResponse.ok(examService.getVo(id));
     }
 

@@ -1,6 +1,6 @@
-# 基于AI学情诊断与自动组卷的在线考试平台（V1.0 第一版实现）
+# 基于AI学情诊断与自动组卷的在线考试平台
 
-本项目依据《需求规格说明书-基于AI学情诊断与自动组卷的在线考试平台.docx》实现第一版可运行系统。
+本项目依据《需求规格说明书-基于AI学情诊断与自动组卷的在线考试平台.docx》实现。验收步骤、修复记录和验证范围见[项目审查与验收](docs/项目审查与验收.md)。
 
 ## 目录结构
 
@@ -14,7 +14,7 @@
 │       │   ├── common/           统一返回体、异常、枚举
 │       │   ├── security/         令牌鉴权、数据范围校验
 │       │   ├── model/            模型调用统一适配层
-│       │   ├── module/           八个业务模块
+│       │   ├── module/           业务模块
 │       │   │   ├── kp/           知识点模块
 │       │   │   ├── question/     题库模块
 │       │   │   ├── paper/        组卷模块（含 solver 求解器）
@@ -47,7 +47,7 @@
 | Node.js | 18 及以上 | 仅构建前端时需要 |
 | 浏览器 | Chrome 100+ / Edge 100+ | |
 
-未使用 Redis：文档建议用 Redis 承载作答会话与限流，本版以进程内实现替代（见「与文档的差异说明」）。
+未使用 Redis：文档建议用 Redis 承载作答会话与限流，本版将作答会话持久化到 MySQL（见「与文档的差异说明」）。
 
 ## 二、启动方式
 
@@ -57,7 +57,7 @@
 mysql -uroot -p<密码> --default-character-set=utf8mb4 < backend/src/main/resources/db/schema.sql
 ```
 
-脚本会创建 `ai_exam_platform` 库与 29 张表。首次启动时 `DataInitializer` 会自动写入演示数据
+脚本会创建 `ai_exam_platform` 库与 29 张表。仅在显式启用 `SEED_ENABLED=true` 且数据库为空时，`DataInitializer` 会写入演示数据
 （学校、年级、班级、学科、11 个账号、12 个知识点、58 道示例题、9 条判分规则）。
 
 ### 2. 配置数据库连接
@@ -70,13 +70,29 @@ export DB_PORT=3306
 export DB_NAME=ai_exam_platform
 export DB_USER=root
 export DB_PASSWORD=你的密码
+# 仅本地演示首次初始化时启用，关闭该开关不会删除已创建的演示账号
+export SEED_ENABLED=true
 ```
+
+数据库密码没有内置默认值。未设置 `TOKEN_SECRET` 时，服务启动时随机生成签名密钥，重启后需要重新登录。正式部署请注入独立随机密钥，使用专用数据库账号，关闭演示开关并移除或更换所有演示凭据。空库不开启演示模式时需要自行配置初始管理员。
 
 ### 3. 启动后端（同时提供前端页面）
 
+在 Windows PowerShell 中，从项目根目录执行以下命令。请先初始化数据库，并将 JAVA_HOME 指向 JDK 17 或以上版本。
+
+```powershell
+$env:DB_PASSWORD = '你的数据库密码'
+$env:SEED_ENABLED = 'true'
+$env:SERVER_ADDRESS = '127.0.0.1'
+./scripts/build.ps1
+& "$env:JAVA_HOME/bin/java.exe" -jar backend/target/ai-exam-platform-1.0.0.jar
+```
+
+其他环境可以使用已提交的前端静态资源启动后端。
+
 ```bash
 cd backend
-mvn clean package -DskipTests
+mvn clean verify
 java -jar target/ai-exam-platform-1.0.0.jar
 ```
 
@@ -89,7 +105,7 @@ java -jar target/ai-exam-platform-1.0.0.jar
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev        # http://localhost:5173 ，/api 代理到 8080
 ```
 
@@ -186,4 +202,4 @@ MODEL_PROVIDER=none
 - 单场考试参考人数上限五千人的容量设计未验证。
 - 题目图片与作答附件的对象存储未接入（文档列为外部依赖）。
 - 短信服务与统一认证未接入，仅保留本地账号通道（文档已允许该降级）。
-- 前端未在真实浏览器中做自动化点击验证，见「验证结果」说明。
+- 已用 Chrome 无头浏览器验证主要流程和窄屏布局。真实手机、跨浏览器兼容性和远程模型质量仍需专项测试。

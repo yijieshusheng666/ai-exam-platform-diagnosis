@@ -1,6 +1,6 @@
 :root {
   /* 画布与面板 */
-  --bg: #eef2f7;
+  --bg: #f3f6fb;
   --panel: #ffffff;
   --panel-soft: #f7f9fc;
   --border: #e6ebf2;
@@ -9,24 +9,24 @@
   /* 文字 */
   --text: #1f2937;
   --text-secondary: #5a6676;
-  --muted: #8a95a5;
+  --muted: #657387;
 
   /* 主色：取参考图那种克制的蓝 */
-  --primary: #4d8ee8;
-  --primary-hover: #3a7bd9;
+  --primary: #2364ce;
+  --primary-hover: #194fa9;
   --primary-soft: #e9f1fd;
   --primary-soft-border: #cfe0fb;
 
   /* 侧栏深色 */
-  --navy: #1c2530;
+  --navy: #142842;
   --navy-soft: #2a3644;
   --navy-text: #9aa7b8;
 
   /* 语义色 */
-  --success: #2e9e6b;
+  --success: #18704f;
   --success-soft: #e8f6ef;
   --success-border: #c3e6d5;
-  --warn: #d98a2b;
+  --warn: #975708;
   --warn-soft: #fdf3e3;
   --warn-border: #f2dcb6;
   --danger: #e05656;
@@ -255,3 +255,27 @@ tbody tr:last-child td { border-bottom: none; }
 ::-webkit-scrollbar-thumb { background: #cfd7e3; border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #b5c0d0; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+:focus-visible { outline: 3px solid #78acff; outline-offset: 3px; }
+button.option { text-align: left; width: 100%; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
+button.option.selected:hover { background: var(--primary-soft); border-color: var(--primary); }
+.card, .modal { min-width: 0; overflow-wrap: anywhere; }
+.card:has(> table), .tabs { overflow-x: auto; }
+th { white-space: nowrap; }
+td { min-width: 58px; overflow-wrap: break-word; }
+td:not(.nowrap):has(strong) { min-width: 132px; }
+input, select, textarea { max-width: 100%; }
+@media(max-width: 700px) {
+  .card { padding: 14px; }
+  .modal-backdrop { padding: 10px; }
+  .modal { padding: 18px 14px; max-height: 94dvh; }
+  .modal-footer, .pager { flex-wrap: wrap; }
+  .grid-2 { grid-template-columns: 1fr; }
+  .grid-4 { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  table { min-width: 570px; }
+  th, td { padding: 10px 8px; }
+  .tab { flex: none; }
+  .row > .grow { min-width: min(155px,100%); }
+  .row > * { max-width: 100%; }
+  button { min-height: 36px; }
+}

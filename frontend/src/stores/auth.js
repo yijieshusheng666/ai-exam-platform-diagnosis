@@ -1,4 +1,4 @@
-import { reactive, computed } from 'vue'
+import { reactive } from 'vue'
 
 /** 登录态与当前用户。 */
 const state = reactive({
@@ -8,9 +8,9 @@ const state = reactive({
 
 export const auth = {
   state,
-  isLoggedIn: computed(() => !!state.token),
-  user: computed(() => state.user),
-  role: computed(() => (state.user ? state.user.role : null)),
+  get isLoggedIn() { return !!state.token },
+  get user() { return state.user },
+  get role() { return state.user?.role },
 
   set(token, user) {
     state.token = token

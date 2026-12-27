@@ -1,0 +1,1 @@
+function e(t,r){return"ai_exam_pending_"+t+"_"+r}function a(t){try{const r=JSON.parse(localStorage.getItem(t)||"[]");return Array.isArray(r)?r:[]}catch{return[]}}function s(t,r){try{return r.size?localStorage.setItem(t,JSON.stringify([...r.values()])):localStorage.removeItem(t),!0}catch{return!1}}export{e as d,a as r,s};

@@ -331,7 +331,7 @@ public class PaperSolver {
         }
 
         // ---------------- 6. 抽取 ----------------
-        long deadline = start + Math.max(500, constraint.getTimeoutMs());
+        long deadline = start + Math.max(500, Math.min(5000, constraint.getTimeoutMs()));
         Map<Long, Integer> kpAchieved = new HashMap<>(kpLockedScore);
         List<Candidate> chosen = new ArrayList<>(locked);
         Set<Long> chosenIds = new HashSet<>();
@@ -464,15 +464,17 @@ public class PaperSolver {
         if (c.getTypeConfigs() == null || c.getTypeConfigs().isEmpty()) {
             return "至少需要配置一种题型";
         }
-        int sum = 0;
+        long sum = 0;
+        java.util.Set<String> types = new java.util.HashSet<>();
         for (PaperConstraint.TypeConfig tc : c.getTypeConfigs()) {
+            if (tc == null || tc.getType() == null || !types.add(tc.getType())) return "题型不能为空或重复";
             if (tc.getCount() <= 0) {
                 return "题型「" + typeLabel(tc.getType()) + "」的题量必须大于 0";
             }
             if (tc.getScore() <= 0) {
                 return "题型「" + typeLabel(tc.getType()) + "」的每题分值必须大于 0";
             }
-            sum += tc.getCount() * tc.getScore();
+            sum += (long) tc.getCount() * tc.getScore();
         }
         if (sum != c.getTotalScore()) {
             return "题型分值合计（" + sum + " 分）不等于总分（" + c.getTotalScore() + " 分）";

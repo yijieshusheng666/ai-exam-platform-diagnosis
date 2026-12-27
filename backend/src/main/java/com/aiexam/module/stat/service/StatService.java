@@ -113,17 +113,28 @@ public class StatService {
             exams = exams.stream().filter(e -> examIds.contains(e.getId())).toList();
         }
 
+        var readable = dataScopeService.readableClassIds(user);
+        if (classId != null) readable = java.util.Set.of(classId);
+        if (readable.isEmpty()) exams = Collections.emptyList();
+        else {
+            var allowed = examClassMapper.selectList(new LambdaQueryWrapper<ExamClass>()
+                    .in(ExamClass::getClassId, readable)).stream().map(ExamClass::getExamId).collect(Collectors.toSet());
+            exams = exams.stream().filter(e -> allowed.contains(e.getId())).toList();
+        }
         List<Long> scopedExamIds = exams.stream().map(Exam::getId).toList();
         if (scopedExamIds.isEmpty()) {
-            return Map.of("examCount", 0, "byClass", Collections.emptyList(),
-                    "bySubject", Collections.emptyList(), "byKnowledgePoint", Collections.emptyList());
+            return Map.of("examCount", 0, "sessionCount", 0, "byClass", List.of(), "byExam", List.of(),
+                    "bySubject", List.of(), "byKnowledgePoint", List.of(), "scoreBands", Map.of(), "submitTypes", Map.of());
         }
 
         List<ExamSession> sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
                 .in(ExamSession::getExamId, scopedExamIds));
-        List<Long> sessionIds = sessions.stream().map(ExamSession::getId).toList();
+        var studentClass = sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getRole, "STUDENT").in(SysUser::getClassId, readable)).stream()
+                .collect(Collectors.toMap(SysUser::getId, SysUser::getClassId));
+        sessions = sessions.stream().filter(s -> studentClass.containsKey(s.getStudentId())).toList();
         List<Diagnosis> diagnoses = diagnosisService.allDiagnoses(null).stream()
-                .filter(d -> scopedExamIds.contains(d.getExamId()))
+                .filter(d -> scopedExamIds.contains(d.getExamId()) && studentClass.containsKey(d.getStudentId()))
                 .toList();
 
         Map<Long, String> classNames = classInfoMapper.selectList(null).stream()
@@ -132,12 +143,7 @@ public class StatService {
                 .collect(Collectors.toMap(Subject::getId, Subject::getName));
         Map<Long, String> kpNames = knowledgePointMapper.selectList(null).stream()
                 .collect(Collectors.toMap(KnowledgePoint::getId, KnowledgePoint::getName));
-        Map<Long, String> studentNames = sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                        .eq(SysUser::getRole, "STUDENT")).stream()
-                .collect(Collectors.toMap(SysUser::getId, SysUser::getRealName));
-        Map<Long, Long> studentClass = sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                        .eq(SysUser::getRole, "STUDENT")).stream()
-                .collect(Collectors.toMap(SysUser::getId, SysUser::getClassId));
+
 
         // 维度一：按班级
         Map<Long, List<ExamSession>> byClass = new LinkedHashMap<>();
@@ -217,11 +223,13 @@ public class StatService {
         scoreBands.put("70-79", 0);
         scoreBands.put("60-69", 0);
         scoreBands.put("0-59", 0);
+        var fullScores = exams.stream().collect(Collectors.toMap(Exam::getId,
+                e -> examService.snapshotQuestions(e.getId()).stream().mapToInt(q -> q.getScore()).sum()));
         for (ExamSession s : sessions) {
-            if (s.getTotalScore() == null) {
+            if (s.getTotalScore() == null || fullScores.get(s.getExamId()) <= 0) {
                 continue;
             }
-            double v = s.getTotalScore().doubleValue();
+            double v = 100 * s.getTotalScore().doubleValue() / fullScores.get(s.getExamId());
             String band = v >= 90 ? "90-100" : v >= 80 ? "80-89" : v >= 70 ? "70-79"
                     : v >= 60 ? "60-69" : "0-59";
             scoreBands.merge(band, 1, Integer::sum);
@@ -243,7 +251,7 @@ public class StatService {
         result.put("byExam", examRows);
         result.put("scoreBands", scoreBands);
         result.put("submitTypes", submitTypes);
-        result.put("studentNameSample", studentNames.size());
+        result.put("studentNameSample", studentClass.size());
         return result;
     }
 
@@ -310,7 +318,7 @@ public class StatService {
 
         List<ExamSession> sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
                 .eq(ExamSession::getExamId, examId));
-        Map<Long, String> names = sysUserMapper.selectBatchIds(
+        Map<Long, String> names = sessions.isEmpty() ? Map.of() : sysUserMapper.selectBatchIds(
                         sessions.stream().map(ExamSession::getStudentId).distinct().toList())
                 .stream().collect(Collectors.toMap(SysUser::getId, SysUser::getRealName));
 

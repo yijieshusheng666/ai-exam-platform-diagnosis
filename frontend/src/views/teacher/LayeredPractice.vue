@@ -12,10 +12,10 @@
         分层由系统建议、教师确认，不强制自动下发；系统不自动向学生展示分层标签。
       </div>
       <div class="row">
-        <select v-model="studentId" class="grow" style="max-width:220px" @change="suggest">
+        <select v-model="studentId" class="grow" style="max-width:220px" @change="suggest(); loadList()">
           <option v-for="s in students" :key="s.id" :value="s.id">{{ s.realName }}（{{ s.username }}）</option>
         </select>
-        <select v-model="examId" class="grow" style="max-width:300px" @change="suggest">
+        <select v-model="examId" class="grow" style="max-width:300px" @change="suggest(); loadList()">
           <option value="">最近一次考试</option>
           <option v-for="e in exams" :key="e.id" :value="e.id">{{ e.title }}</option>
         </select>
@@ -97,6 +97,7 @@ async function loadStudents() {
 }
 
 async function suggest() {
+  error.value = ''
   suggestion.value = null
   if (!studentId.value) return
   try {
@@ -134,7 +135,7 @@ async function loadList() {
 
 onMounted(async () => {
   await loadStudents()
-  try { exams.value = await api.get('/exams') } catch (e) { /* 忽略 */ }
+  try { exams.value = (await api.get('/exams')).filter(e => e.scorePublished) } catch (e) { /* 忽略 */ }
   await suggest()
   loadList()
 })

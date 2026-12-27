@@ -287,17 +287,23 @@ public class QuestionService {
             return list;
         }
         // 按学科过滤：题目主知识点所属学科
+        Set<Long> qIds = questionIdsForSubject(subjectId, list.stream().map(Question::getId).toList());
+        return list.stream().filter(q -> qIds.contains(q.getId())).collect(Collectors.toList());
+    }
+
+    public Set<Long> questionIdsForSubject(Long subjectId, Collection<Long> ids) {
+        if (ids.isEmpty()) return Collections.emptySet();
         Set<Long> subjectKpIds = knowledgePointMapper.selectList(
                         new LambdaQueryWrapper<KnowledgePoint>()
                                 .eq(KnowledgePoint::getSubjectId, subjectId))
                 .stream().map(KnowledgePoint::getId).collect(Collectors.toSet());
         if (subjectKpIds.isEmpty()) {
-            return Collections.emptyList();
+            return Collections.emptySet();
         }
-        Set<Long> qIds = questionKpMapper.selectList(null).stream()
-                .filter(r -> subjectKpIds.contains(r.getKpId()))
+        return questionKpMapper.selectList(new LambdaQueryWrapper<QuestionKp>()
+                .in(QuestionKp::getQuestionId, ids).in(QuestionKp::getKpId, subjectKpIds)
+                .eq(QuestionKp::getIsPrimary, true)).stream()
                 .map(QuestionKp::getQuestionId).collect(Collectors.toSet());
-        return list.stream().filter(q -> qIds.contains(q.getId())).collect(Collectors.toList());
     }
 
     /** 查询题目的知识点关联。 */
@@ -361,6 +367,8 @@ public class QuestionService {
             }
         }
         if (req.getOptions() != null && !req.getOptions().isEmpty()) {
+            if (req.getOptions().stream().anyMatch(o -> o == null || o.getKey() == null || o.getKey().isBlank()
+                    || o.getContent() == null || o.getContent().isBlank())) throw new BizException("选项标识和内容不能为空");
             Set<String> keys = req.getOptions().stream()
                     .map(QuestionSaveRequest.Option::getKey)
                     .filter(Objects::nonNull)
@@ -374,6 +382,10 @@ public class QuestionService {
             req.setOptions(defaultJudgeOptions());
         }
 
+        if (type == QuestionType.JUDGE && !keysOf(req).equals(Set.of("T", "F"))) {
+            throw new BizException("判断题选项请留空或使用 T 和 F");
+        }
+        if (!type.hasOptions()) req.setOptions(null);
         // 校验标准答案结构与题型匹配
         Object ans = req.getAnswer();
         switch (type) {
@@ -391,7 +403,7 @@ public class QuestionService {
                 if (!keysOf(req).containsAll(v)) {
                     throw new BizException("多选题答案必须来自选项标识");
                 }
-                if (v.size() < 2) {
+                if (new java.util.HashSet<>(v).size() < 2) {
                     throw new BizException("多选题答案至少包含两个选项");
                 }
             }

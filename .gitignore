@@ -29,3 +29,5 @@ keys/
 .workbuddy/
 .req_extract/
 .tmp*
+__pycache__/
+*.pyc

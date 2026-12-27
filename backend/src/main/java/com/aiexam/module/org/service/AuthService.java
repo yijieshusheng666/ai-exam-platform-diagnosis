@@ -38,10 +38,10 @@ public class AuthService {
         this.lockMinutes = lockMinutes;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BizException.class)
     public Map<String, Object> login(String username, String password) {
         SysUser user = sysUserMapper.selectOne(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username));
+                .eq(SysUser::getUsername, username).last("FOR UPDATE"));
         if (user == null) {
             throw BizException.unauthorized("用户名或密码错误");
         }
@@ -49,12 +49,17 @@ public class AuthService {
             throw BizException.forbidden("账号已被停用");
         }
         // 登录失败五次锁定三十分钟
+        if ("LOCKED".equals(user.getStatus()) && user.getLockUntil() == null) {
+            throw BizException.forbidden("账号已锁定，请联系管理员");
+        }
         if (user.getLockUntil() != null && user.getLockUntil().isAfter(LocalDateTime.now())) {
             throw BizException.forbidden("账号已锁定，请于 " + user.getLockUntil() + " 后再试");
         }
 
         if (!PasswordHasher.matches(password, user.getSalt(), user.getPasswordHash())) {
-            int fail = (user.getFailCount() == null ? 0 : user.getFailCount()) + 1;
+            int fail = ("LOCKED".equals(user.getStatus()) || user.getFailCount() == null ? 0 : user.getFailCount()) + 1;
+            user.setStatus("ACTIVE");
+            user.setLockUntil(null);
             user.setFailCount(fail);
             if (fail >= maxFail) {
                 user.setLockUntil(LocalDateTime.now().plusMinutes(lockMinutes));
@@ -107,11 +112,10 @@ public class AuthService {
     @Transactional
     public void logout() {
         CurrentUser current = UserContext.require();
-        SysUser user = sysUserMapper.selectById(current.getId());
-        if (user != null) {
-            user.setSessionToken(null);
-            sysUserMapper.updateById(user);
-        }
+        sysUserMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, current.getId())
+                .eq(SysUser::getSessionToken, current.getJti())
+                .set(SysUser::getSessionToken, null));
         auditService.record("AUTH_LOGOUT", "USER", current.getId(), null);
     }
 

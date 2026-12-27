@@ -24,8 +24,6 @@
     <mybatis-plus.version>3.5.7</mybatis-plus.version>
     <poi.version>5.2.5</poi.version>
     <jacoco.version>0.8.11</jacoco.version>
-    <!-- 供 jacoco prepare-agent 写入，surefire 通过 @{argLine} 引用 -->
-    <argLine></argLine>
   </properties>
 
   <dependencies>
@@ -66,6 +64,13 @@
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.jacoco</groupId>
+      <artifactId>org.jacoco.agent</artifactId>
+      <version>${jacoco.version}</version>
+      <classifier>runtime</classifier>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -78,8 +83,8 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
-          <!-- @{argLine} 由 jacoco prepare-agent 注入，不可覆盖 -->
-          <argLine>@{argLine} -Dfile.encoding=UTF-8</argLine>
+          <!-- 使用相对输出路径，避免 Windows 中文工作目录在 JVM 启动时被错误转码 -->
+          <argLine>"-javaagent:${settings.localRepository}/org/jacoco/org.jacoco.agent/${jacoco.version}/org.jacoco.agent-${jacoco.version}-runtime.jar=destfile=target/jacoco.exec,append=false" -Dfile.encoding=UTF-8</argLine>
         </configuration>
       </plugin>
       <!-- 可维护性要求：组卷求解、判分规则、诊断算法需有单元测试覆盖，覆盖率不低于 70% -->
@@ -88,12 +93,6 @@
         <artifactId>jacoco-maven-plugin</artifactId>
         <version>${jacoco.version}</version>
         <executions>
-          <execution>
-            <id>prepare-agent</id>
-            <goals>
-              <goal>prepare-agent</goal>
-            </goals>
-          </execution>
           <execution>
             <id>report</id>
             <phase>test</phase>

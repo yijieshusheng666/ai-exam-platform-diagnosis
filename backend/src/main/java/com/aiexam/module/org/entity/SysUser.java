@@ -4,6 +4,9 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import java.time.LocalDateTime;
 
 @TableName("sys_user")
@@ -12,20 +15,27 @@ public class SysUser {
     @TableId(type = IdType.AUTO)
     private Long id;
     private String username;
+    @JsonIgnore
     private String passwordHash;
+    @JsonIgnore
     private String salt;
     private String realName;
     /** STUDENT / TEACHER / RESEARCH_LEADER / ACADEMIC_ADMIN / SYS_ADMIN */
     private String role;
     private Long schoolId;
     private Long gradeId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long classId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long subjectId;
     private Boolean noReviewPublish;
     /** ACTIVE / LOCKED / DISABLED */
     private String status;
     private Integer failCount;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime lockUntil;
+    @JsonIgnore
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String sessionToken;
     private LocalDateTime lastLoginAt;
     private LocalDateTime createdAt;

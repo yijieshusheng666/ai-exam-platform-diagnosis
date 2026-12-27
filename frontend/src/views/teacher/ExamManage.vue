@@ -7,7 +7,7 @@
     <div class="card">
       <div class="row mb8">
         <button class="primary" @click="creating = true"><Icon name="plus" :size="15" /> 创建考试计划</button>
-        <button class="link-action" @click="load"><Icon name="refresh" :size="15" /> 刷新</button>
+        <button class="link-action" @click="refreshKey++; load()"><Icon name="refresh" :size="15" /> 刷新</button>
       </div>
       <EmptyState v-if="!list.length" icon="calendar" text="暂无考试计划"
         hint="点击「创建考试计划」发布第一场考试" />
@@ -22,7 +22,7 @@
               <div><strong>{{ e.title }}</strong></div>
               <div class="muted small">{{ e.paperTitle }}</div>
             </td>
-            <td class="small nowrap">{{ e.startAt }}<br />~ {{ e.endAt }}</td>
+            <td class="small nowrap">{{ e.startAt.replace('T', ' ').slice(0,16) }}<br />至 {{ e.endAt.replace('T', ' ').slice(0,16) }}</td>
             <td class="nowrap">{{ e.duration }} 分钟</td>
             <td class="small">{{ (e.classNames || []).join('、') }}</td>
             <td class="nowrap">{{ e.questionCount }} / {{ e.totalScore }}</td>
@@ -32,22 +32,25 @@
                 {{ e.scorePublished ? '已发布' : '未发布' }}
               </span>
             </td>
-            <td class="right nowrap">
+            <td class="right" style="min-width:180px"><div class="row gap8" style="justify-content:flex-end">
               <button class="small" @click="preview(e)">成绩预览</button>
               <button class="small" @click="$router.push(`/teacher/grading/${e.id}`)">阅卷</button>
               <button v-if="!e.scorePublished" class="small primary" @click="publish(e)">发布成绩</button>
-              <button v-if="e.scorePublished && auth.has('ACADEMIC_ADMIN')" class="small" @click="archive(e)">归档</button>
-              <button v-if="e.scorePublished" class="small" @click="exportScores(e)">导出</button>
+              <button v-if="e.scorePublished && e.status === 'DIAGNOSED' && auth.has('ACADEMIC_ADMIN')" class="small" @click="archive(e)">归档</button>
+              <button v-if="e.scorePublished && auth.has('ACADEMIC_ADMIN','RESEARCH_LEADER')" class="small" @click="exportScores(e)">导出</button></div>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
 
+    <ExamRequests v-if="auth.has('TEACHER','RESEARCH_LEADER')" :key="refreshKey" :exams="list" @processed="load" />
     <!-- 创建 -->
     <div v-if="creating" class="modal-backdrop" @click.self="creating = false">
       <div class="modal">
         <div class="modal-title">创建考试计划</div>
+        <div v-if="error" class="alert error" role="alert">{{ error }}</div>
+        <div v-if="!papers.length" class="alert warn">暂无可用试卷，请先由教师完成组卷。</div>
         <div class="alert info">发布前需通过完整性检查：总分、题型分值合计、标准答案、主观题评分要点。检查不通过不允许发布。</div>
         <div class="field"><label>考试标题</label><input v-model="form.title" /></div>
         <div class="field">
@@ -57,8 +60,8 @@
           </select>
         </div>
         <div class="grid-2">
-          <div class="field"><label>开始时间</label><input v-model="form.startAt" type="datetime-local" /></div>
-          <div class="field"><label>结束时间</label><input v-model="form.endAt" type="datetime-local" /></div>
+          <div class="field"><label>开始时间</label><input v-model="form.startAt" type="datetime-local" required /></div>
+          <div class="field"><label>结束时间</label><input v-model="form.endAt" type="datetime-local" required /></div>
         </div>
         <div class="field"><label>作答时长（分钟，与考试窗口分离）</label><input v-model.number="form.duration" type="number" min="1" /></div>
         <div class="field">
@@ -110,9 +113,11 @@ import { ref, reactive, onMounted } from 'vue'
 import api from '@/api'
 import { auth, STATUS_LABEL } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
+import ExamRequests from '@/components/ExamRequests.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const list = ref([])
+const refreshKey = ref(0)
 const papers = ref([])
 const classes = ref([])
 const creating = ref(false)
@@ -136,10 +141,12 @@ async function load() {
 async function create() {
   error.value = ''
   try {
+    if (!form.title.trim() || !form.paperId || !form.classIds.length || !form.startAt || !form.endAt) {
+      throw new Error('请填写标题、试卷、起止时间并选择参考班级')
+    }
     const body = {
       ...form,
-      startAt: form.startAt.replace('T', ' ') + ':00',
-      endAt: form.endAt.replace('T', ' ') + ':00'
+      startAt: form.startAt, endAt: form.endAt
     }
     await api.post('/exams', body)
     msg.value = '考试已创建，试卷快照已生成'
@@ -153,7 +160,7 @@ async function preview(e) {
 }
 
 async function publish(e) {
-  if (!window.confirm('发布后学生可见成绩，并异步触发学情诊断。确认发布？')) return
+  if (!window.confirm('发布后将关闭考试入口，未入场的学生不能再开始作答。成绩将对学生可见，并启动学情诊断。确认发布？')) return
   try {
     const r = await api.post(`/exams/${e.id}/publish-scores`)
     msg.value = r.note || '成绩已发布'
@@ -171,14 +178,16 @@ async function exportScores(e) {
   if (!window.confirm('导出成绩需二次确认，并会记录审计日志。确认导出？')) return
   try {
     const rows = await api.get(`/statistics/exams/${e.id}/export`, { confirmed: true })
+    const quote = v => '"' + String(v ?? '').replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""') + '"'
     const csv = ['学生ID,姓名,状态,交卷方式,总分']
-      .concat(rows.map((r) => `${r.studentId},${r.studentName},${r.status},${r.submitType || ''},${r.totalScore ?? ''}`))
+      .concat(rows.map((r) => [r.studentId, r.studentName, r.status, r.submitType, r.totalScore].map(quote).join(',')))
       .join('\n')
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = `成绩导出_考试${e.id}.csv`
     a.click()
+    URL.revokeObjectURL(a.href)
     msg.value = `已导出 ${rows.length} 条成绩，并记录审计日志`
   } catch (err) { error.value = err.message }
 }
@@ -188,7 +197,7 @@ onMounted(async () => {
     papers.value = await api.get('/papers')
     classes.value = await api.get('/organizations/classes')
     if (papers.value.length) form.paperId = papers.value[0].id
-  } catch (e) { /* 忽略 */ }
+  } catch (e) { error.value = e.message }
   load()
 })
 </script>

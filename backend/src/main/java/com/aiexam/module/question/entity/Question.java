@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
 import java.time.LocalDateTime;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 
 /** 题目表（表 6-1）。JSON 列以 String 承载，由服务层转换。 */
 @TableName("question")
@@ -16,11 +18,14 @@ public class Question {
     private String type;
     private String stem;
     /** JSON: [{key,content}] */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String options;
     /** JSON: 标准答案 */
     private String answer;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String analysis;
     /** JSON: [{point,score}] 主观题评分要点 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String scoringPoints;
     /** 主观难度 1-5 */
     private Integer difficulty;
@@ -33,6 +38,7 @@ public class Question {
     /** DRAFT / PENDING_REVIEW / PUBLISHED / DISABLED */
     private String status;
     private Long creatorId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String reviewComment;
     private Long reviewerId;
     private LocalDateTime reviewedAt;

@@ -105,18 +105,17 @@ public class DiagnosisService {
 
     /** 成绩发布后异步触发整场考试的诊断。 */
     @Async("diagnosisExecutor")
+    @Transactional
     public void diagnoseExamAsync(Long examId) {
-        try {
-            diagnoseExam(examId);
-        } catch (Exception e) {
-            log.error("异步诊断失败 examId={}", examId, e);
-        }
+        diagnoseExam(examId);
     }
 
     /** 对整场考试执行诊断。同一批数据多次计算得到相同结果（AC-12）。 */
     @Transactional
     public int diagnoseExam(Long examId) {
-        Exam exam = examService.requireExam(examId);
+        Exam exam = examService.lockExam(examId);
+        if (UserContext.get() != null) examService.assertManageAll(examId);
+        if (!Boolean.TRUE.equals(exam.getScorePublished())) throw BizException.conflict("成绩发布后才能生成诊断");
         List<ExamSession> sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
                 .eq(ExamSession::getExamId, examId)
                 .ne(ExamSession::getStatus, "IN_PROGRESS"));
@@ -266,6 +265,10 @@ public class DiagnosisService {
                 continue;
             }
             if (g.getFinalScore().doubleValue() >= sq.getScore() - 1e-6) {
+                wrongItemMapper.delete(new LambdaQueryWrapper<WrongItem>()
+                        .eq(WrongItem::getStudentId, session.getStudentId())
+                        .eq(WrongItem::getQuestionId, sq.getQuestionId())
+                        .eq(WrongItem::getExamId, examId));
                 continue; // 满分不算错题
             }
             Long primaryKp = primaryKpOf(sq);
@@ -357,7 +360,7 @@ public class DiagnosisService {
         if (examId != null) {
             qw.eq(Diagnosis::getExamId, examId);
         }
-        List<Diagnosis> list = diagnosisMapper.selectList(qw);
+        List<Diagnosis> list = diagnosisMapper.selectList(qw.orderByDesc(Diagnosis::getExamId));
         if (list.isEmpty()) {
             Map<String, Object> empty = new LinkedHashMap<>();
             empty.put("studentId", studentId);
@@ -454,7 +457,7 @@ public class DiagnosisService {
         if (examId != null) {
             qw.eq(Diagnosis::getExamId, examId);
         }
-        List<Diagnosis> list = diagnosisMapper.selectList(qw);
+        List<Diagnosis> list = diagnosisMapper.selectList(qw.orderByDesc(Diagnosis::getExamId));
         Long targetExamId = examId != null ? examId
                 : (list.isEmpty() ? null : list.get(0).getExamId());
         final Long finalExamId = targetExamId;
@@ -583,7 +586,7 @@ public class DiagnosisService {
     public Map<String, Object> wrongItems(Long studentId, Long kpId, Boolean mastered, Long examId) {
         CurrentUser user = UserContext.require();
         if (user.isStudent()) {
-            if (!Objects.equals(user.getId(), studentId)) {
+            if (studentId != null && !Objects.equals(user.getId(), studentId)) {
                 dataScopeService.assertStudentReadable(user, studentId);
             }
             studentId = user.getId();
@@ -676,6 +679,13 @@ public class DiagnosisService {
         result.put("examId", w.getExamId());
         result.put("kpId", w.getKpId());
         result.put("masteredFlag", w.getMasteredFlag());
+        ExamSession session = examSessionMapper.selectOne(new LambdaQueryWrapper<ExamSession>()
+                .eq(ExamSession::getStudentId, w.getStudentId()).eq(ExamSession::getExamId, w.getExamId()));
+        if (session != null) {
+            Answer answer = answerMapper.selectOne(new LambdaQueryWrapper<Answer>()
+                    .eq(Answer::getSessionId, session.getId()).eq(Answer::getQuestionId, w.getQuestionId()));
+            result.put("myAnswer", answer == null ? null : JsonUtils.toAny(answer.getContent()));
+        }
         result.put("attribution", w.getAttribution());
         if (sq != null) {
             result.put("stem", sq.getStem());

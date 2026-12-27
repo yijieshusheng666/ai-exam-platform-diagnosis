@@ -1,5 +1,6 @@
 package com.aiexam.module.org.controller;
 
+import org.springframework.beans.factory.annotation.Value;
 import com.aiexam.common.ApiResponse;
 import com.aiexam.module.org.service.AuthService;
 import com.aiexam.security.RequireRole;
@@ -44,6 +45,14 @@ public class AuthController {
         public void setPassword(String password) {
             this.password = password;
         }
+    }
+
+    @GetMapping("/config")
+    @RequireRole(anonymous = true)
+    public ApiResponse<Map<String, Object>> config(
+            @Value("${aiexam.seed.enabled:false}") boolean demo,
+            @Value("${aiexam.model.provider:local}") String provider) {
+        return ApiResponse.ok(Map.of("demo", demo, "modelProvider", provider));
     }
 
     @PostMapping("/login")

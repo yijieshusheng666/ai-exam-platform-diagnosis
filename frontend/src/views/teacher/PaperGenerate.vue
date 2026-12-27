@@ -23,7 +23,7 @@
 
       <div class="field">
         <label>题型配比（题量 × 每题分值）</label>
-        <table>
+        <table class="ratios">
           <thead><tr><th>题型</th><th>题量</th><th>每题分值</th><th>小计</th><th></th></tr></thead>
           <tbody>
             <tr v-for="(t, i) in form.typeConfigs" :key="i">
@@ -205,6 +205,10 @@ async function solve() {
   error.value = ''; msg.value = ''
   solving.value = true
   try {
+    if (!form.title.trim() || !form.subjectId) throw new Error('请填写标题并选择学科')
+    if (sumScore.value !== form.totalScore) throw new Error('题型分值合计必须等于试卷总分')
+    if (Math.abs(sumDiff.value - 1) > 0.0001) throw new Error('难度占比之和必须为 1')
+    if (new Set(form.typeConfigs.map(t => t.type)).size !== form.typeConfigs.length) throw new Error('题型不能重复')
     const body = {
       title: form.title,
       subjectId: form.subjectId,
@@ -248,7 +252,7 @@ async function openPaper(p) {
   try {
     paper.value = await api.get(`/papers/${p.id}`)
     currentPaperId.value = p.id
-    form.title = paper.value.title
+    Object.assign(form, paper.value.constraints, { title: paper.value.title, subjectId: paper.value.subjectId })
     result.value = { feasible: true, elapsedMs: 0, notes: [] }
   } catch (e) { error.value = e.message }
 }
@@ -276,4 +280,10 @@ onMounted(async () => {
 <style scoped>
 .danger-text { color: var(--danger); }
 ul { margin: 4px 0 0; padding-left: 20px; }
+@media(max-width:700px) {
+  .ratios { table-layout: fixed; min-width: 0; }
+  .ratios td, .ratios th { padding: 9px 2px; min-width: 0; font-size: 12px; }
+  .ratios th:first-child { width: 27%; }
+  .ratios select, .ratios input, .ratios button { padding-inline: 4px; font-size: 13px; }
+}
 </style>

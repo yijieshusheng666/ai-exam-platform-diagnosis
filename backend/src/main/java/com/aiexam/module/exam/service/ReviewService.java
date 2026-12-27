@@ -1,6 +1,7 @@
 package com.aiexam.module.exam.service;
 
 import com.aiexam.common.BizException;
+import com.aiexam.module.diagnosis.service.DiagnosisService;
 import com.aiexam.common.JsonUtils;
 import com.aiexam.module.exam.entity.Exam;
 import com.aiexam.module.exam.entity.ExamSession;
@@ -38,9 +39,10 @@ public class ReviewService {
     private final ExamService examService;
     private final GradingService gradingService;
     private final DataScopeService dataScopeService;
+    private final DiagnosisService diagnosisService;
     private final AuditService auditService;
 
-    public ReviewService(MakeupRequestMapper makeupRequestMapper,
+    public ReviewService(DiagnosisService diagnosisService, MakeupRequestMapper makeupRequestMapper,
                          ScoreReviewMapper scoreReviewMapper,
                          SessionService sessionService,
                          ExamService examService,
@@ -53,6 +55,7 @@ public class ReviewService {
         this.examService = examService;
         this.gradingService = gradingService;
         this.dataScopeService = dataScopeService;
+        this.diagnosisService = diagnosisService;
         this.auditService = auditService;
     }
 
@@ -67,10 +70,18 @@ public class ReviewService {
     @Transactional
     public MakeupRequest applyMakeup(Long sessionId, String reason, List<SessionService.AnswerPayload> localAnswers) {
         CurrentUser user = UserContext.require();
-        ExamSession session = sessionService.requireOwnSession(sessionId);
-        Exam exam = examService.requireExam(session.getExamId());
+        ExamSession session = sessionService.lockOwnSession(sessionId);
+        Exam exam = examService.lockExam(session.getExamId());
 
-        if (LocalDateTime.now().isAfter(exam.getEndAt())) {
+        if (!"AUTO".equals(session.getSubmitType()) || Boolean.TRUE.equals(exam.getScorePublished())) {
+            throw BizException.conflict("仅限超时自动交卷且尚未发布成绩的会话申请补交");
+        }
+        if (localAnswers == null || localAnswers.isEmpty()) throw new BizException("没有需要补交的答案");
+        var validIds = examService.snapshotQuestions(exam.getId()).stream().map(ExamSnapshotQuestion::getQuestionId).toList();
+        if (localAnswers.stream().anyMatch(a -> a == null || a.getQuestionId() == null || !validIds.contains(a.getQuestionId()))) {
+            throw new BizException("补交题目与试卷不符");
+        }
+        if (!LocalDateTime.now().isBefore(exam.getEndAt())) {
             throw BizException.conflict("考试已结束，无法提交补交申请");
         }
         if (reason == null || reason.isBlank()) {
@@ -102,7 +113,8 @@ public class ReviewService {
         LambdaQueryWrapper<MakeupRequest> qw = new LambdaQueryWrapper<>();
         if (user.isStudent()) {
             qw.eq(MakeupRequest::getStudentId, user.getId());
-        } else if (examId != null) {
+        }
+        if (examId != null) {
             qw.eq(MakeupRequest::getExamId, examId);
         }
         if (status != null && !status.isBlank()) {
@@ -133,7 +145,8 @@ public class ReviewService {
         if (!user.isTeacher() && !user.isResearchLeader()) {
             throw BizException.forbidden("仅教师与教研组长可审核补交申请");
         }
-        MakeupRequest req = makeupRequestMapper.selectById(id);
+        MakeupRequest req = makeupRequestMapper.selectOne(new LambdaQueryWrapper<MakeupRequest>()
+                .eq(MakeupRequest::getId, id).last("FOR UPDATE"));
         if (req == null) {
             throw BizException.notFound("补交申请不存在");
         }
@@ -184,8 +197,8 @@ public class ReviewService {
     @Transactional
     public ScoreReview applyScoreReview(Long sessionId, Long questionId, String reason) {
         CurrentUser user = UserContext.require();
-        ExamSession session = sessionService.requireOwnSession(sessionId);
-        Exam exam = examService.requireExam(session.getExamId());
+        ExamSession session = sessionService.lockOwnSession(sessionId);
+        Exam exam = examService.lockExam(session.getExamId());
         if (!Boolean.TRUE.equals(exam.getScorePublished())) {
             throw BizException.conflict("成绩尚未发布，无法申请复核");
         }
@@ -193,16 +206,13 @@ public class ReviewService {
             throw new BizException("复核原因不能为空");
         }
 
-        BigDecimal oldScore;
-        if (questionId != null) {
-            Grading g = gradingService.findGrading(sessionId, questionId);
-            if (g == null) {
-                throw BizException.notFound("该题评分记录不存在");
-            }
-            oldScore = g.getFinalScore();
-        } else {
-            oldScore = session.getTotalScore();
-        }
+        if (questionId == null) throw new BizException("请选择需复核的题目");
+        if (scoreReviewMapper.selectCount(new LambdaQueryWrapper<ScoreReview>()
+                .eq(ScoreReview::getSessionId, sessionId).eq(ScoreReview::getQuestionId, questionId)
+                .eq(ScoreReview::getStatus, "PENDING")) > 0) throw BizException.conflict("该题已提交复核");
+        Grading g = gradingService.findGrading(sessionId, questionId);
+        if (g == null) throw BizException.notFound("该题评分记录不存在");
+        BigDecimal oldScore = g.getFinalScore();
 
         ScoreReview review = new ScoreReview();
         review.setExamId(session.getExamId());
@@ -216,7 +226,7 @@ public class ReviewService {
         scoreReviewMapper.insert(review);
 
         auditService.record("SCORE_REVIEW_APPLY", "SCORE_REVIEW", review.getId(),
-                Map.of("sessionId", sessionId, "questionId", questionId == null ? "" : questionId));
+                Map.of("sessionId", sessionId, "questionId", questionId));
         return review;
     }
 
@@ -225,7 +235,8 @@ public class ReviewService {
         LambdaQueryWrapper<ScoreReview> qw = new LambdaQueryWrapper<>();
         if (user.isStudent()) {
             qw.eq(ScoreReview::getStudentId, user.getId());
-        } else if (examId != null) {
+        }
+        if (examId != null) {
             qw.eq(ScoreReview::getExamId, examId);
         }
         if (status != null && !status.isBlank()) {
@@ -255,7 +266,8 @@ public class ReviewService {
         if (!user.isTeacher() && !user.isResearchLeader()) {
             throw BizException.forbidden("仅教师与教研组长可处理成绩复核");
         }
-        ScoreReview review = scoreReviewMapper.selectById(id);
+        ScoreReview review = scoreReviewMapper.selectOne(new LambdaQueryWrapper<ScoreReview>()
+                .eq(ScoreReview::getId, id).last("FOR UPDATE"));
         if (review == null) {
             throw BizException.notFound("复核申请不存在");
         }
@@ -274,22 +286,13 @@ public class ReviewService {
                 throw new BizException("复核通过必须填写新分数");
             }
             review.setNewScore(newScore);
-            if (review.getQuestionId() != null) {
-                gradingService.adjustScore(review.getSessionId(), review.getQuestionId(),
-                        newScore, user.getId());
-            } else {
-                // 整卷复核：按差额调整总分
-                ExamSession session = sessionService.requireSession(review.getSessionId());
-                BigDecimal old = session.getTotalScore() == null ? BigDecimal.ZERO : session.getTotalScore();
-                BigDecimal diff = newScore.subtract(old);
-                List<Grading> gradings = gradingService.gradingsOfSession(review.getSessionId());
-                if (!gradings.isEmpty()) {
-                    Grading first = gradings.get(0);
-                    BigDecimal base = first.getFinalScore() == null ? BigDecimal.ZERO : first.getFinalScore();
-                    gradingService.adjustScore(review.getSessionId(), first.getQuestionId(),
-                            base.add(diff).max(BigDecimal.ZERO), user.getId());
-                }
+            if (review.getQuestionId() == null) {
+                throw new BizException("请按题复核，避免将整卷分差计入任意题目");
             }
+            examService.lockExam(review.getExamId());
+            gradingService.adjustScore(review.getSessionId(), review.getQuestionId(), newScore, user.getId());
+            diagnosisService.diagnoseStudent(review.getExamId(), review.getStudentId());
+            diagnosisService.collectWrongItems(review.getExamId(), sessionService.requireSession(review.getSessionId()));
         }
         scoreReviewMapper.updateById(review);
 

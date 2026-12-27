@@ -21,7 +21,7 @@ public class AutoSubmitScheduler {
         this.sessionService = sessionService;
     }
 
-    @Scheduled(fixedDelay = 30_000, initialDelay = 30_000)
+    @Scheduled(fixedDelay = 5_000, initialDelay = 5_000)
     public void run() {
         try {
             int count = sessionService.autoSubmitExpired();

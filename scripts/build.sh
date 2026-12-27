@@ -9,7 +9,7 @@ STATIC="$BACKEND/src/main/resources/static"
 
 echo "==> 1/3 构建前端"
 cd "$FRONTEND"
-npm install --no-audit --no-fund
+npm ci --no-audit --no-fund
 npm run build
 
 echo "==> 2/3 复制前端产物到后端静态资源目录"
@@ -19,7 +19,7 @@ cp -r "$FRONTEND/dist/." "$STATIC/"
 
 echo "==> 3/3 打包后端"
 cd "$BACKEND"
-mvn -B clean package
+mvn -B clean verify
 
 echo
 echo "构建完成：$BACKEND/target/ai-exam-platform-1.0.0.jar"

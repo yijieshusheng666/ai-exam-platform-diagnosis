@@ -52,6 +52,7 @@
             {{ o.key }}. {{ o.content }}
           </div>
         </div>
+        <div class="field"><label>我的答案</label><div>{{ fmtAnswer(detail.myAnswer) || '未作答' }}</div></div>
         <div class="field"><label>标准答案</label><div>{{ fmtAnswer(detail.standardAnswer) }}</div></div>
         <div v-if="detail.analysis" class="field"><label>解析</label><div class="stem">{{ detail.analysis }}</div></div>
         <div v-if="detail.attribution" class="field"><label>错误归因</label><div>{{ detail.attribution }}</div></div>

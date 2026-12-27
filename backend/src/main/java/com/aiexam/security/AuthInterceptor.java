@@ -37,6 +37,16 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        try {
+            return authenticate(request, handler);
+        } catch (RuntimeException ex) {
+            UserContext.clear();
+            AuditService.RequestContextHolder.clear();
+            throw ex;
+        }
+    }
+
+    private boolean authenticate(HttpServletRequest request, Object handler) {
         AuditService.RequestContextHolder.setIp(clientIp(request));
 
         if (!(handler instanceof HandlerMethod method)) {
@@ -102,10 +112,6 @@ public class AuthInterceptor implements HandlerInterceptor {
         String header = request.getHeader("Authorization");
         if (header != null && header.startsWith("Bearer ")) {
             return header.substring(7).trim();
-        }
-        String query = request.getParameter("token");
-        if (query != null && !query.isBlank()) {
-            return query;
         }
         return null;
     }

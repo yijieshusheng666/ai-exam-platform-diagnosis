@@ -117,6 +117,12 @@ public class PaperService {
         Paper existing = null;
         if (req.getPaperId() != null) {
             existing = requirePaper(req.getPaperId());
+            if (!user.isResearchLeader() && !Objects.equals(existing.getCreatorId(), user.getId())) {
+                throw BizException.forbidden("只能重新求解本人创建的试卷");
+            }
+            if (!Objects.equals(existing.getSubjectId(), req.getSubjectId())) {
+                throw new BizException("重新求解不能更换学科");
+            }
             // 锁定后的题目在再次求解时保持不变
             lockedIds = paperQuestionMapper.selectList(
                             new LambdaQueryWrapper<PaperQuestion>()
@@ -328,6 +334,9 @@ public class PaperService {
         if (questions.size() != qIds.size()) {
             throw new BizException("存在无效的题目 id");
         }
+        if (!questionService.questionIdsForSubject(paper.getSubjectId(), qIds).containsAll(qIds)) {
+            throw new BizException("题目学科与试卷不一致");
+        }
         for (Question q : questions) {
             if (!"PUBLISHED".equals(q.getStatus())) {
                 throw new BizException("只有已发布题目可进入试卷，题目 " + q.getId() + " 状态为 " + q.getStatus());
@@ -484,11 +493,15 @@ public class PaperService {
         if (!qIds.isEmpty()) {
             Map<Long, Question> qMap = questionMapper.selectBatchIds(qIds).stream()
                     .collect(Collectors.toMap(Question::getId, q -> q));
+            Set<Long> validIds = questionService.questionIdsForSubject(paper.getSubjectId(), qIds);
             for (Long qid : qIds) {
                 Question q = qMap.get(qid);
                 if (q == null) {
                     problems.add("题目 " + qid + " 不存在");
                     continue;
+                }
+                if (!"PUBLISHED".equals(q.getStatus()) || !validIds.contains(qid)) {
+                    problems.add("题目 " + qid + " 未发布或学科不匹配");
                 }
                 if (q.getAnswer() == null || q.getAnswer().isBlank()) {
                     problems.add("题目 " + qid + " 缺少标准答案");

@@ -17,6 +17,7 @@ import com.aiexam.module.org.mapper.SubjectMapper;
 import com.aiexam.module.org.mapper.SysUserMapper;
 import com.aiexam.module.org.mapper.TeachingAssignmentMapper;
 import com.aiexam.security.CurrentUser;
+import com.aiexam.security.DataScopeService;
 import com.aiexam.security.PasswordHasher;
 import com.aiexam.security.UserContext;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -36,6 +37,7 @@ import java.util.Map;
 @Service
 public class OrgService {
 
+    private final DataScopeService scope;
     private final SchoolMapper schoolMapper;
     private final GradeMapper gradeMapper;
     private final ClassInfoMapper classInfoMapper;
@@ -45,7 +47,7 @@ public class OrgService {
     private final AuditLogMapper auditLogMapper;
     private final AuditService auditService;
 
-    public OrgService(SchoolMapper schoolMapper,
+    public OrgService(DataScopeService scope, SchoolMapper schoolMapper,
                       GradeMapper gradeMapper,
                       ClassInfoMapper classInfoMapper,
                       SubjectMapper subjectMapper,
@@ -53,6 +55,7 @@ public class OrgService {
                       TeachingAssignmentMapper teachingAssignmentMapper,
                       AuditLogMapper auditLogMapper,
                       AuditService auditService) {
+        this.scope = scope;
         this.schoolMapper = schoolMapper;
         this.gradeMapper = gradeMapper;
         this.classInfoMapper = classInfoMapper;
@@ -70,7 +73,7 @@ public class OrgService {
     public Map<String, Object> organizationTree() {
         List<School> schools = schoolMapper.selectList(null);
         List<Grade> grades = gradeMapper.selectList(null);
-        List<ClassInfo> classes = classInfoMapper.selectList(null);
+        List<ClassInfo> classes = classes(null);
 
         List<Map<String, Object>> result = new java.util.ArrayList<>();
         for (School s : schools) {
@@ -117,6 +120,11 @@ public class OrgService {
         if (gradeId != null) {
             qw.eq(ClassInfo::getGradeId, gradeId);
         }
+        if (UserContext.require().isTeacher()) {
+            var ids = scope.readableClassIds(UserContext.require());
+            if (ids.isEmpty()) return List.of();
+            qw.in(ClassInfo::getId, ids);
+        }
         return classInfoMapper.selectList(qw);
     }
 
@@ -144,6 +152,11 @@ public class OrgService {
 
     public Page<SysUser> pageUsers(int pageNo, int pageSize, String role, Long classId, String keyword) {
         LambdaQueryWrapper<SysUser> qw = new LambdaQueryWrapper<>();
+        if (UserContext.require().isTeacher()) {
+            var ids = scope.readableClassIds(UserContext.require());
+            if (ids.isEmpty()) return new Page<>(pageNo, pageSize);
+            qw.eq(SysUser::getRole, "STUDENT").in(SysUser::getClassId, ids);
+        }
         if (role != null && !role.isBlank()) {
             qw.eq(SysUser::getRole, role);
         }
@@ -167,7 +180,7 @@ public class OrgService {
     @Transactional
     public SysUser createUser(SysUser input, String rawPassword) {
         requireSysAdmin();
-        if (input.getUsername() == null || input.getUsername().isBlank()) {
+        if (input == null || input.getUsername() == null || input.getUsername().isBlank()) {
             throw new BizException("用户名不能为空");
         }
         if (rawPassword == null || rawPassword.length() < 6) {
@@ -178,6 +191,7 @@ public class OrgService {
             throw new BizException("用户名已存在");
         }
         Role.of(input.getRole());
+        validateProfile(input);
 
         input.setId(null);
         input.setSalt(PasswordHasher.newSalt());
@@ -223,14 +237,43 @@ public class OrgService {
             existing.setNoReviewPublish(input.getNoReviewPublish());
         }
         if (input.getStatus() != null) {
+            if (!List.of("ACTIVE", "DISABLED", "LOCKED").contains(input.getStatus())) {
+                throw new BizException("账号状态无效");
+            }
+            if ("ACTIVE".equals(input.getStatus())) {
+                existing.setLockUntil(null);
+                existing.setFailCount(0);
+            }
             existing.setStatus(input.getStatus());
         }
+        validateProfile(existing);
+        if (id.equals(UserContext.require().getId()) && (!"SYS_ADMIN".equals(existing.getRole())
+                || !"ACTIVE".equals(existing.getStatus()))) {
+            throw new BizException("不能停用当前账号或取消自己的管理员角色");
+        }
+        existing.setSessionToken(null);
         sysUserMapper.updateById(existing);
         auditService.record("USER_UPDATE", "USER", id,
                 Map.of("role", existing.getRole(), "status", existing.getStatus()));
         existing.setPasswordHash(null);
         existing.setSalt(null);
         return existing;
+    }
+
+    private void validateProfile(SysUser user) {
+        if (user.getRealName() == null || user.getRealName().isBlank()) throw new BizException("姓名不能为空");
+        if ("STUDENT".equals(user.getRole())) {
+            ClassInfo clazz = user.getClassId() == null ? null : classInfoMapper.selectById(user.getClassId());
+            if (clazz == null) throw new BizException("请为学生选择有效班级");
+            user.setSchoolId(clazz.getSchoolId());
+            user.setGradeId(clazz.getGradeId());
+        } else {
+            user.setClassId(null);
+        }
+        if (!"TEACHER".equals(user.getRole()) && !"RESEARCH_LEADER".equals(user.getRole())) {
+            user.setSubjectId(null);
+            user.setNoReviewPublish(false);
+        }
     }
 
     /** 重置密码。 */
@@ -248,7 +291,7 @@ public class OrgService {
         existing.setPasswordHash(PasswordHasher.hash(rawPassword, existing.getSalt()));
         existing.setFailCount(0);
         existing.setLockUntil(null);
-        existing.setStatus("ACTIVE");
+        if (!"DISABLED".equals(existing.getStatus())) existing.setStatus("ACTIVE");
         existing.setSessionToken(null);
         sysUserMapper.updateById(existing);
         auditService.record("USER_RESET_PASSWORD", "USER", id, null);
@@ -258,6 +301,11 @@ public class OrgService {
     @Transactional
     public TeachingAssignment assignTeaching(Long teacherId, Long classId, Long subjectId) {
         requireSysAdmin();
+        SysUser teacher = sysUserMapper.selectById(teacherId);
+        if (teacher == null || !"TEACHER".equals(teacher.getRole())
+                || classInfoMapper.selectById(classId) == null || subjectMapper.selectById(subjectId) == null) {
+            throw new BizException("请检查教师、班级和学科");
+        }
         long exists = teachingAssignmentMapper.selectCount(new LambdaQueryWrapper<TeachingAssignment>()
                 .eq(TeachingAssignment::getTeacherId, teacherId)
                 .eq(TeachingAssignment::getClassId, classId)
@@ -275,8 +323,19 @@ public class OrgService {
         return ta;
     }
 
+    @Transactional
+    public void removeTeaching(Long id) {
+        requireSysAdmin();
+        TeachingAssignment assignment = teachingAssignmentMapper.selectById(id);
+        if (assignment == null) throw BizException.notFound("任课关系不存在");
+        teachingAssignmentMapper.deleteById(id);
+        auditService.record("TEACHING_REMOVE", "USER", assignment.getTeacherId(),
+                Map.of("classId", assignment.getClassId(), "subjectId", assignment.getSubjectId()));
+    }
+
     public List<TeachingAssignment> teachingAssignments(Long teacherId) {
         LambdaQueryWrapper<TeachingAssignment> qw = new LambdaQueryWrapper<>();
+        if (UserContext.require().isTeacher()) teacherId = UserContext.require().getId();
         if (teacherId != null) {
             qw.eq(TeachingAssignment::getTeacherId, teacherId);
         }

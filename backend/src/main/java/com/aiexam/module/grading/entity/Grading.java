@@ -1,5 +1,7 @@
 package com.aiexam.module.grading.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -18,16 +20,22 @@ public class Grading {
     /** 客观题自动判分结果 */
     private BigDecimal autoScore;
     /** 模型建议分（仅参考） */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal aiScore;
     /** JSON：要点比对表 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String aiDetail;
     /** NOT_APPLICABLE / SUCCEEDED / FAILED / SKIPPED */
     private String aiStatus;
     /** 最终分（以教师确认为准） */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal finalScore;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String comment;
     private Boolean needsManual;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long graderId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime gradedAt;
 
     public Long getId() {

@@ -43,6 +43,8 @@
 
     <div v-if="detail" class="modal-backdrop" @click.self="detail = null">
       <div class="modal">
+        <div v-if="error" class="alert error">{{ error }}</div>
+        <div v-if="msg" class="alert info">{{ msg }}</div>
         <div class="modal-title">练习 #{{ detail.id }}</div>
         <div v-for="q in detail.questions" :key="q.questionId" class="card">
           <div class="row mb8">
@@ -53,10 +55,10 @@
           </div>
           <div class="stem mb8">{{ q.stem }}</div>
           <div v-if="q.options && q.options.length">
-            <div v-for="o in q.options" :key="o.key" class="option"
+            <button :aria-pressed="sel(q,o.key)" v-for="o in q.options" :key="o.key" class="option"
               :class="{ selected: sel(q, o.key) }" @click="choose(q, o.key)">
               <span class="key">{{ o.key }}.</span><span>{{ o.content }}</span>
-            </div>
+            </button>
           </div>
           <div v-else-if="q.type === 'BLANK'">
             <input v-model="ans[q.questionId]" placeholder="请填写答案" />
@@ -148,7 +150,7 @@ async function submitAll() {
   try {
     const r = await api.post(`/practice/${detail.value.id}/answers`, ans.value)
     msg.value = `已提交：客观题得分 ${r.objectiveScore}，共判分 ${r.gradedCount} 题。${r.note || ''}`
-    detail.value = null
+    await open(detail.value)
     load()
   } catch (e) { error.value = e.message }
 }

@@ -134,6 +134,12 @@ public class SessionController {
     }
 
     /** 断线续答：恢复作答进度。 */
+    @GetMapping("/{id}/scores")
+    @RequireRole({Role.STUDENT})
+    public ApiResponse<List<Map<String, Object>>> scores(@PathVariable Long id) {
+        return ApiResponse.ok(sessionService.scoreDetails(id));
+    }
+
     @GetMapping("/{id}")
     @RequireRole({Role.STUDENT})
     public ApiResponse<Map<String, Object>> resume(@PathVariable Long id) {

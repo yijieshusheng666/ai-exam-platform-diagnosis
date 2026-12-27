@@ -12,22 +12,29 @@
       <button class="mt16" @click="$router.push('/student/exams')">返回</button>
     </div>
 
-    <div v-else-if="paper">
+    <div v-else-if="!ready" class="card">
+      <button v-if="error" @click="load">重试</button><span v-else>正在恢复答题进度…</span>
+    </div>
+    <div v-else-if="!submitResult">
       <div class="exam-bar">
         <div>
           <strong>{{ paper.title }}</strong>
           <span class="muted small"> · 共 {{ paper.questions.length }} 题 / {{ paper.totalScore }} 分</span>
         </div>
         <div class="row gap8">
-          <span v-if="offline" class="tag danger">网络中断，答案本地暂存</span>
+          <span v-if="offline" class="tag danger">同步中断</span>
+          <span class="small muted" role="status">{{ saveState }}</span>
           <span class="countdown" :class="{ danger: remain < 300 }">{{ fmt(remain) }}</span>
-          <button class="primary" :disabled="submitting" @click="confirmSubmit">
+          <button class="primary" v-if="paper.allowEarlySubmit" :disabled="submitting || !remain" @click="confirmSubmit()">
             {{ submitting ? '提交中…' : '交卷' }}
           </button>
+          <span v-else class="tag">到时自动交卷</span>
         </div>
       </div>
-
-      <div class="exam-body">
+      <div v-if="storageError" class="alert error">浏览器无法暂存答案，请保持联网，等待同步后再离开。</div>
+      <div v-if="warning && remain" role="alert" class="alert warn">{{ warning }}</div>
+      <div v-if="!remain" class="alert info">时间已到，作答已锁定。<button @click="confirmSubmit(true)" :disabled="submitting">确认交卷状态</button></div>
+      <div class="exam-body" :inert="submitting || !remain ? '' : null">
         <div class="q-panel card">
           <div v-if="cur" class="q-head">
             <span class="tag primary">第 {{ curIndex + 1 }} 题</span>
@@ -41,11 +48,11 @@
           <div v-if="cur" class="stem mb16">{{ cur.stem }}</div>
 
           <div v-if="cur && hasOptions(cur)">
-            <div v-for="o in cur.options" :key="o.key" class="option"
+            <button :aria-pressed="isSelected(o.key)" v-for="o in cur.options" :key="o.key" class="option"
               :class="{ selected: isSelected(o.key) }" @click="choose(o.key)">
               <span class="key">{{ o.key }}.</span>
               <span>{{ o.content }}</span>
-            </div>
+            </button>
           </div>
 
           <div v-else-if="cur && cur.type === 'BLANK'">
@@ -89,6 +96,7 @@
           交卷成功（{{ submitResult.submitType === 'AUTO' ? '到时自动交卷' : '主动交卷' }}）
         </div>
         <div class="muted small">提交时间：{{ submitResult.submittedAt }}</div>
+        <div v-if="submitResult.submitType === 'AUTO' && pending.size" class="alert warn">仍有未上传的答案，请在考试窗口结束前从考试列表申请补交。</div>
         <div v-if="submitResult.diffCount" class="alert warn mt8">
           客户端与服务端记录存在 {{ submitResult.diffCount }} 处差异，已以客户端为准并记录。
         </div>
@@ -102,11 +110,13 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import api from '@/api'
+import { auth } from '@/stores/auth'
+import { draftKey, readDraft, storeDraft } from '@/examDraft'
 
 const route = useRoute()
-const router = useRouter()
+
 const examId = route.params.id
 
 const paper = ref(null)
@@ -121,7 +131,7 @@ const submitResult = ref(null)
 
 let timer = null
 let hb = null
-let localKey = `ai_exam_answers_${examId}`
+let localKey
 
 const cur = computed(() => (paper.value ? paper.value.questions[curIndex.value] : null))
 const countAnswered = computed(() => paper.value
@@ -152,29 +162,6 @@ function fmt(s) {
   const m = Math.floor(s / 60)
   const x = s % 60
   return `${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}`
-}
-
-/** 作答变更后自动保存，保存粒度为单题，只提交增量。 */
-async function save(questionId) {
-  persistLocal()
-  try {
-    await api.post(`/sessions/${paper.value.sessionId}/answers`, {
-      questionId,
-      content: answers.value[questionId] ?? null,
-      marked: !!marked.value[questionId],
-      durationSec: 0
-    })
-    offline.value = false
-  } catch (e) {
-    // 网络中断时本地暂存，恢复后补传
-    offline.value = true
-  }
-}
-
-function persistLocal() {
-  try {
-    localStorage.setItem(localKey, JSON.stringify({ answers: answers.value, marked: marked.value }))
-  } catch (e) { /* 忽略存储异常 */ }
 }
 
 function choose(key) {
@@ -209,121 +196,162 @@ function toggleMark() {
   save(qid)
 }
 
-/** 网络恢复后先提交本地增量。 */
+let saving = false
+let delay
+let endTime
+let disposed = false
+const pending = new Map()
+const saveState = ref('正在恢复答案…')
+const ready = ref(false)
+const warning = ref('')
+const storageError = ref(false)
+
+function persist() {
+  storageError.value = !storeDraft(localKey, pending)
+  saveState.value = pending.size ? '待同步 ' + pending.size + ' 题' : '已同步'
+}
+
+function save(questionId) {
+  pending.set(questionId, { questionId, content: answers.value[questionId] ?? null, marked: !!marked.value[questionId] })
+  persist()
+  clearTimeout(delay)
+  delay = setTimeout(flushLocal, 180)
+}
+
+// Serialize saves. A response must never acknowledge edits made after its request started.
 async function flushLocal() {
-  if (!paper.value) return
-  for (const q of paper.value.questions) {
-    if (hasAnswer(q.questionId) || marked.value[q.questionId]) {
-      await save(q.questionId)
+  if (saving || !ready.value || submitResult.value || disposed || remain.value <= 0) return
+  saving = true
+  try {
+    while (pending.size && !submitting.value && !disposed && remain.value > 0) {
+      const [id, item] = pending.entries().next().value
+      await api.post('/sessions/' + paper.value.sessionId + '/answers', item)
+      if (pending.get(id) === item) pending.delete(id)
+      persist()
+      offline.value = false
     }
+  } catch (e) {
+    offline.value = true
+    if (e.code === 409) await syncTime()
+  } finally {
+    saving = false
   }
 }
 
-async function confirmSubmit() {
-  if (!window.confirm(`确认交卷？已答 ${countAnswered.value} / ${paper.value.questions.length} 题，未答题目按零分计。`)) return
+async function confirmSubmit(auto = false) {
+  if (!ready.value || submitting.value || submitResult.value) return
+  if (!auto && !window.confirm('确认交卷？已答 ' + countAnswered.value + ' / ' + paper.value.questions.length + ' 题，未答题目按零分计。')) return
   submitting.value = true
+  error.value = ''
   try {
-    const payload = paper.value.questions.map((q) => ({
-      questionId: q.questionId,
-      content: answers.value[q.questionId] ?? null,
-      marked: !!marked.value[q.questionId],
-      durationSec: 0
+    const payload = paper.value.questions.map(({ questionId }) => ({
+      questionId, content: answers.value[questionId] ?? null, marked: !!marked.value[questionId]
     }))
-    submitResult.value = await api.post(`/sessions/${paper.value.sessionId}/submit`, { answers: payload })
-    localStorage.removeItem(localKey)
+    const result = await api.post('/sessions/' + paper.value.sessionId + '/submit', { answers: auto ? [] : payload })
+    if (result.submitType === 'MANUAL') {
+      pending.clear()
+      persist()
+    }
+    submitResult.value = result
     stopTimers()
   } catch (e) {
-    error.value = e.message
+    error.value = e.message + (auto ? '。系统将按截止前已保存的答案自动交卷，联网后可返回考试列表核对。' : '')
   } finally {
     submitting.value = false
   }
 }
 
 function stopTimers() {
-  if (timer) clearInterval(timer)
-  if (hb) clearInterval(hb)
-  timer = null
-  hb = null
+  clearInterval(timer)
+  clearInterval(hb)
+  clearTimeout(delay)
 }
 
-/** 倒计时结束前五分钟与一分钟各提示一次。 */
 function tick() {
-  if (remain.value > 0) remain.value--
-  if (remain.value === 300) window.alert('距离交卷还有 5 分钟')
-  if (remain.value === 60) window.alert('距离交卷还有 1 分钟')
-  if (remain.value <= 0) {
-    stopTimers()
-    confirmSubmit()
+  const previous = remain.value
+  remain.value = Math.max(0, Math.ceil((endTime - Date.now()) / 1000))
+  for (const seconds of [300, 60]) {
+    if (previous > seconds && remain.value <= seconds) warning.value = '剩余不足 ' + seconds / 60 + ' 分钟，请检查作答。'
+  }
+  if (remain.value === 0 && !submitting.value && !submitResult.value) {
+    clearInterval(timer)
+    confirmSubmit(true)
+  }
+}
+
+async function syncTime() {
+  if (!ready.value || disposed || submitResult.value) return
+  try {
+    const r = await api.post('/sessions/' + paper.value.sessionId + '/heartbeat')
+    if (disposed || submitResult.value) return
+    offline.value = false
+    endTime = Date.now() + (r.status === 'IN_PROGRESS' ? r.remainingSeconds * 1000 : 0)
+    if (r.status !== 'IN_PROGRESS' || r.remainingSeconds <= 0) tick()
+    else await flushLocal()
+  } catch {
+    offline.value = true
   }
 }
 
 async function load() {
+  error.value = ''
   try {
-    paper.value = await api.get(`/exams/${examId}/paper`)
-    if (!paper.value.contentAvailable) return
-    remain.value = paper.value.remainingSeconds || 0
-
-    // 断线续答：优先使用服务端记录，缺失时回填本地暂存
-    const st = await api.get(`/sessions/${paper.value.sessionId}`)
-    for (const a of st.answers || []) {
-      answers.value[a.questionId] = a.content
-      if (a.marked) marked.value[a.questionId] = true
+    const data = await api.get('/exams/' + examId + '/paper')
+    if (disposed) return
+    paper.value = data
+    if (!data.contentAvailable) return
+    const st = await api.get('/sessions/' + data.sessionId)
+    if (disposed) return
+    localKey = draftKey(auth.user.id, data.sessionId)
+    const local = readDraft(localKey)
+    for (const item of local) pending.set(item.questionId, item)
+    for (const item of [...st.answers, ...local]) {
+      answers.value[item.questionId] = item.content
+      marked.value[item.questionId] = item.marked
     }
-    try {
-      const local = JSON.parse(localStorage.getItem(localKey) || 'null')
-      if (local) {
-        for (const [k, v] of Object.entries(local.answers || {})) {
-          if (!hasAnswer(k)) answers.value[k] = v
-        }
-        for (const [k, v] of Object.entries(local.marked || {})) {
-          if (v) marked.value[k] = true
-        }
-      }
-    } catch (e) { /* 忽略 */ }
-
-    timer = setInterval(tick, 1000)
-    hb = setInterval(async () => {
-      try {
-        const r = await api.post(`/sessions/${paper.value.sessionId}/heartbeat`)
-        remain.value = r.remainingSeconds
-        if (offline.value) await flushLocal()
-      } catch (e) {
-        offline.value = true
-      }
-    }, 15000)
+    persist()
+    ready.value = true
+    remain.value = st.remainingSeconds
+    endTime = Date.now() + st.remainingSeconds * 1000
+    timer = setInterval(tick, 250)
+    hb = setInterval(syncTime, 15000)
+    flushLocal()
   } catch (e) {
     error.value = e.message
   }
 }
 
-/** 防作弊：切屏检测与复制禁用，仅形成异常行为记录，不直接判为作弊。 */
-function onBlur() {
-  if (!paper.value || !paper.value.sessionId || !paper.value.proctorEnabled) return
-  api.post(`/sessions/${paper.value.sessionId}/behaviors`, {
-    type: 'BLUR', detail: { occurredAt: new Date().toISOString() }
-  }).catch(() => {})
-}
+let hiddenAt
 function onVisibility() {
-  if (document.hidden) onBlur()
+  if (!ready.value || submitResult.value) return
+  if (!document.hidden) {
+    tick()
+    syncTime()
+  }
+  if (!paper.value.proctorEnabled) return
+  if (document.hidden) hiddenAt = Date.now()
+  else if (hiddenAt) {
+    api.post('/sessions/' + paper.value.sessionId + '/behaviors', {
+      type: 'BLUR', detail: { durationMs: Date.now() - hiddenAt }
+    }).catch(() => {})
+    hiddenAt = null
+  }
 }
 function blockCopy(e) {
-  if (paper.value && paper.value.contentAvailable) e.preventDefault()
+  if (ready.value && !submitResult.value && paper.value.proctorEnabled) e.preventDefault()
 }
-
 onMounted(() => {
   load()
-  window.addEventListener('blur', onBlur)
+  window.addEventListener('online', syncTime)
   document.addEventListener('visibilitychange', onVisibility)
-  document.addEventListener('copy', blockCopy)
-  document.addEventListener('contextmenu', blockCopy)
+  for (const type of ['copy', 'paste', 'contextmenu']) document.addEventListener(type, blockCopy)
 })
-
 onUnmounted(() => {
+  disposed = true
   stopTimers()
-  window.removeEventListener('blur', onBlur)
+  window.removeEventListener('online', syncTime)
   document.removeEventListener('visibilitychange', onVisibility)
-  document.removeEventListener('copy', blockCopy)
-  document.removeEventListener('contextmenu', blockCopy)
+  for (const type of ['copy', 'paste', 'contextmenu']) document.removeEventListener(type, blockCopy)
 })
 </script>
 
@@ -363,7 +391,9 @@ onUnmounted(() => {
 .dot.marked { background: var(--warn-soft); border-color: var(--warn-border); }
 
 @media (max-width: 960px) {
+  .exam-bar { flex-wrap: wrap; padding: 10px; gap: 6px; }
   .exam-body { flex-direction: column; }
+  .q-panel { width: 100%; }
   .card-panel { width: 100%; position: static; }
 }
 </style>

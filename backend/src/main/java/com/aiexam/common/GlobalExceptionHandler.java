@@ -47,10 +47,27 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(ApiResponse.fail(400, e.getMessage()));
     }
 
+    @ExceptionHandler({org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class})
+    public ResponseEntity<ApiResponse<Void>> invalidRequest() {
+        return ResponseEntity.badRequest().body(ApiResponse.fail(400, "请检查请求参数、日期和数据格式"));
+    }
+
+    @ExceptionHandler(org.springframework.dao.DuplicateKeyException.class)
+    public ResponseEntity<ApiResponse<Void>> duplicate() {
+        return ResponseEntity.status(409).body(ApiResponse.fail(409, "记录已存在，请刷新后重试"));
+    }
+
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> notFound() {
+        return ResponseEntity.status(404).body(ApiResponse.fail(404, "资源不存在"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleOther(Exception e) {
         log.error("未处理异常", e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.fail(500, "服务器内部错误: " + e.getMessage()));
+                .body(ApiResponse.fail(500, "服务暂时不可用，请稍后重试"));
     }
 }

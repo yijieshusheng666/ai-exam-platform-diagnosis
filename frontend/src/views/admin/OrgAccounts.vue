@@ -9,7 +9,7 @@
       <div v-for="s in org.schools" :key="s.id">
         <div><strong>{{ s.name }}</strong></div>
         <div v-for="g in s.grades" :key="g.id" style="padding-left:24px">
-          <div class="muted">{{ g.name }}</div>
+          <div class="muted">{{ g.name }} <button v-if="writable" class="small ghost" @click="addClass(g)">新增班级</button></div>
           <div style="padding-left:24px">
             <span v-for="c in g.classes" :key="c.id" class="tag" style="margin-right:6px">{{ c.name }}</span>
           </div>
@@ -24,7 +24,7 @@
     <div class="card">
       <div class="card-title">账号</div>
       <div class="row mb8">
-        <select v-model="role" style="width:170px" @change="load">
+        <select v-if="!auth.has('TEACHER')" v-model="role" style="width:170px" @change="pageNo = 1; load()">
           <option value="">全部角色</option>
           <option v-for="(v, k) in ROLE_LABEL" :key="k" :value="k">{{ v }}</option>
         </select>
@@ -40,11 +40,12 @@
             <td>{{ u.username }}</td>
             <td>{{ u.realName }}</td>
             <td><span class="tag">{{ ROLE_LABEL[u.role] || u.role }}</span></td>
-            <td>{{ u.classId || '—' }}</td>
-            <td>{{ u.subjectId || '—' }}</td>
-            <td><span class="tag" :class="u.status === 'ACTIVE' ? 'success' : 'danger'">{{ u.status }}</span></td>
+            <td>{{ classes.find(c => c.id === u.classId)?.name || '—' }}</td>
+            <td>{{ org.subjects.find(s => s.id === u.subjectId)?.name || '—' }}</td>
+            <td><span class="tag" :class="u.status === 'ACTIVE' ? 'success' : 'danger'">{{ { ACTIVE: '正常', LOCKED: '已锁定', DISABLED: '已停用' }[u.status] }}</span></td>
             <td><span class="tag" :class="u.noReviewPublish ? 'success' : ''">{{ u.noReviewPublish ? '是' : '否' }}</span></td>
             <td class="right nowrap">
+              <button v-if="writable && u.role === 'TEACHER'" class="small" @click="teaching(u)">任课班级</button>
               <button v-if="writable" class="small" @click="openEdit(u)">修改</button>
               <button v-if="writable" class="small" @click="resetPwd(u)">重置密码</button>
             </td>
@@ -59,8 +60,31 @@
       </div>
     </div>
 
+    <div v-if="teacher" class="modal-backdrop" @click.self="teacher = null">
+      <div class="modal">
+        <h3 class="modal-title">{{ teacher.realName }}的任课班级</h3>
+        <div v-if="error" class="alert error">{{ error }}</div>
+        <div v-for="a in assignments" :key="a.id" class="row mb8">
+          {{ classes.find(c => c.id === a.classId)?.name }} · {{ org.subjects.find(s => s.id === a.subjectId)?.name }}
+          <button class="small" @click="removeTeaching(a)">解除任课</button>
+        </div>
+        <p class="muted small">班主任仍可查看自己管理的班级。</p>
+        <div class="row">
+          <select v-model="cid" class="grow" aria-label="任课班级"><option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option></select>
+          <select v-model="sid" class="grow" aria-label="任教学科"><option v-for="s in org.subjects" :key="s.id" :value="s.id">{{ s.name }}</option></select>
+          <button class="primary" :disabled="!sid || !cid" @click="addTeaching">添加任课</button>
+        </div>
+        <div class="modal-footer"><button @click="teacher = null">关闭</button></div>
+      </div>
+    </div>
+
     <div v-if="editing" class="modal-backdrop" @click.self="editing = null">
       <div class="modal">
+        <div v-if="error" class="alert error">{{ error }}</div>
+        <div v-if="editing.id" class="field">
+          <label>账号状态</label>
+          <select v-model="editing.status"><option value="ACTIVE">正常</option><option value="DISABLED">停用</option><option v-if="editing.status === 'LOCKED'" value="LOCKED">已锁定</option></select>
+        </div>
         <div class="modal-title">{{ editing.id ? '修改账号' : '新增账号' }}</div>
         <div class="grid-2">
           <div class="field"><label>用户名</label><input v-model="editing.username" :disabled="!!editing.id" /></div>
@@ -74,7 +98,7 @@
               <option v-for="(v, k) in ROLE_LABEL" :key="k" :value="k">{{ v }}</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field" v-if="editing.role === 'STUDENT'">
             <label>班级（学生）</label>
             <select v-model="editing.classId">
               <option :value="null">无</option>
@@ -82,7 +106,7 @@
             </select>
           </div>
         </div>
-        <div class="field">
+        <div v-if="['TEACHER','RESEARCH_LEADER'].includes(editing.role)" class="field">
           <label>任教学科（教师 / 教研组长）</label>
           <select v-model="editing.subjectId">
             <option :value="null">无</option>
@@ -90,8 +114,8 @@
           </select>
         </div>
         <div class="row">
-          <label class="row gap8" style="width:auto">
-            <input type="checkbox" style="width:auto" v-model="editing.noReviewPublish" /> 免审直接发布（由教研组长按人授予）
+          <label v-if="['TEACHER','RESEARCH_LEADER'].includes(editing.role)" class="row gap8" style="width:auto">
+            <input type="checkbox" style="width:auto" v-model="editing.noReviewPublish" /> 免审直接发布
           </label>
         </div>
         <div class="modal-footer">
@@ -118,6 +142,42 @@ const pageSize = 20
 const role = ref('')
 const keyword = ref('')
 const editing = ref(null)
+const teacher = ref(null)
+const assignments = ref([])
+const cid = ref(null)
+const sid = ref(null)
+
+async function addClass(grade) {
+  const name = window.prompt('请输入班级名称')?.trim()
+  if (!name) return
+  try {
+    const row = await api.post('/organizations/classes', { name, gradeId: grade.id })
+    grade.classes.push(row)
+    classes.value.push(row)
+  } catch (e) { error.value = e.message }
+}
+async function teaching(user) {
+  error.value = ''
+  try {
+    assignments.value = await api.get('/teaching-assignments', { teacherId: user.id })
+    teacher.value = user
+    cid.value = classes.value[0]?.id
+    sid.value = user.subjectId || org.value.subjects[0]?.id
+  } catch (e) { error.value = e.message }
+}
+async function addTeaching() {
+  try {
+    await api.post('/users/' + teacher.value.id + '/teaching?classId=' + cid.value + '&subjectId=' + sid.value)
+    await teaching(teacher.value)
+  } catch (e) { error.value = e.message }
+}
+async function removeTeaching(a) {
+  if (!window.confirm('确认解除该任课关系？教师的数据访问范围会随之更新。')) return
+  try {
+    await api.del('/teaching-assignments/' + a.id)
+    await teaching(teacher.value)
+  } catch (e) { error.value = e.message }
+}
 const error = ref('')
 const msg = ref('')
 
@@ -142,7 +202,7 @@ async function save() {
     const e = editing.value
     if (e.id) {
       await api.put(`/users/${e.id}`, {
-        realName: e.realName, role: e.role, classId: e.classId,
+        status: e.status, realName: e.realName, role: e.role, classId: e.classId,
         subjectId: e.subjectId, noReviewPublish: e.noReviewPublish
       })
       msg.value = '账号已修改'
@@ -162,7 +222,7 @@ async function save() {
 }
 
 async function resetPwd(u) {
-  const pwd = window.prompt(`为 ${u.username} 设置新密码（至少 6 位）`, '123456')
+  const pwd = window.prompt(`为 ${u.username} 设置新密码（至少 6 位）`)
   if (!pwd) return
   try {
     await api.post(`/users/${u.id}/reset-password`, { password: pwd })

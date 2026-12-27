@@ -1,43 +1,96 @@
 <template>
   <div>
-    <h2 class="page-title">欢迎，{{ auth.user?.realName }}</h2>
-
-    <div class="card">
-      <div class="card-title">
-        <Icon name="user" :size="18" /> 当前身份
+    <div class="welcome">
+      <div>
+        <h2>你好，{{ auth.user?.realName }}</h2>
+        <div class="muted">{{ ROLE_LABEL[auth.role] }}工作台 · {{ date }}</div>
       </div>
-      <div class="row">
-        <span class="tag primary">{{ ROLE_LABEL[auth.role] }}</span>
-        <span class="muted">用户名 {{ auth.user?.username }}</span>
-        <span v-if="auth.user?.noReviewPublish" class="tag success">
-          <Icon name="check" :size="13" /> 免审直接发布
-        </span>
-      </div>
-      <p class="muted small mt8">
-        平台定位为面向学校教研组与培训机构的在线测评系统，形成「测—诊—练」闭环。
-        学情诊断给出的是基于答题数据的统计推断，用于辅助教学决策，不作为学生评价的唯一依据。
-      </p>
+      <button :disabled="loading" @click="load"><Icon name="refresh" :size="16" /> 更新概览</button>
+    </div>
+    <div v-if="error" class="alert error" role="alert">{{ error }}</div>
+    <div v-if="loading" class="card" role="status">正在读取工作台…</div>
+    <div v-else-if="metrics.length" class="metrics">
+      <router-link v-for="m in metrics" :key="m.label" :to="m.to" class="metric">
+        <div class="row gap8"><Icon :name="m.icon" :size="18" />{{ m.label }}</div>
+        <strong>{{ m.value }}</strong>
+      </router-link>
     </div>
 
+    <section v-if="nextExam" class="card next">
+      <div class="grow">
+        <span class="tag primary">{{ nextExam.sessionId ? '作答中' : '可入场' }}</span>
+        <h3>{{ nextExam.title }}</h3>
+        {{ nextExam.duration }} 分钟 · {{ nextExam.questionCount }} 题 · {{ nextExam.totalScore }} 分
+      </div>
+      <router-link :to="nextExam.sessionId ? '/student/exams/' + nextExam.id + '/take' : '/student/exams'">
+        {{ nextExam.sessionId ? '继续作答' : '查看考试' }} →
+      </router-link>
+    </section>
     <div class="card">
-      <div class="card-title"><Icon name="layers" :size="18" /> 功能入口</div>
+      <div class="card-title">常用功能</div>
       <div class="entry-grid">
         <router-link v-for="e in entries" :key="e.path" :to="e.path" class="entry">
           <div class="entry-icon"><Icon :name="e.icon" :size="22" /></div>
-          <div class="entry-body">
+          <div>
             <div class="entry-title">{{ e.label }}</div>
             <div class="entry-desc">{{ e.desc }}</div>
           </div>
         </router-link>
       </div>
     </div>
+    <p class="muted small">学情诊断基于答题记录，仅供学习与教学参考。{{ model }}</p>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, onMounted } from 'vue'
+import api from '@/api'
 import Icon from '@/components/Icon.vue'
 import { auth, ROLE_LABEL } from '@/stores/auth'
+
+const date = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+const loading = ref(true)
+const error = ref('')
+const metrics = ref([])
+const nextExam = ref(null)
+const model = ref('')
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const [config, exams] = await Promise.all([api.get('/auth/config'), api.get('/exams')])
+    model.value = { local: '当前使用本地关键词规则辅助评分。', none: '当前由教师人工评阅主观题。', remote: '当前已配置远程模型，建议分需教师确认。' }[config.modelProvider]
+    const student = auth.has('STUDENT')
+    const overview = []
+    function add(label, value, to, icon) { overview.push({ label, value, to, icon }) }
+    if (student) {
+      const [wrong, practice] = await Promise.all([api.get('/wrong-items'), api.get('/practice')])
+      const now = Date.now()
+      const active = exams.filter(e => e.sessionStatus === 'IN_PROGRESS' && Date.parse(e.sessionDeadlineAt) > now)
+      const open = exams.filter(e => !e.sessionId && !e.scorePublished && Date.parse(e.startAt) <= now && Date.parse(e.endAt) > now)
+      nextExam.value = active[0] || open[0]
+      add('可作答考试', open.length + active.length, '/student/exams', 'exam')
+      add('已出分考试', exams.filter(e => e.myScore != null).length, '/student/report', 'report')
+      add('待掌握错题', wrong.pendingCount, '/student/wrong-items', 'wrong')
+      add('练习总数', practice.length, '/student/practice', 'practice')
+    } else {
+      if (auth.has('TEACHER', 'RESEARCH_LEADER')) {
+        const [questions, papers] = await Promise.all([api.get('/questions', { status: 'PUBLISHED', pageSize: 1 }), api.get('/papers')])
+        add('已发布题目', questions.total, '/teacher/questions', 'bank')
+        add('试卷总数', papers.length, '/teacher/papers', 'paper')
+      } else {
+        const [classes, users] = await Promise.all([api.get('/organizations/classes'), api.get('/users', { pageSize: 1 })])
+        add('班级数', classes.length, '/admin/accounts', 'users')
+        add('账号数', users.total, '/admin/accounts', 'user')
+      }
+      add('考试总数', exams.length, auth.has('SYS_ADMIN') ? '/admin/statistics' : '/teacher/exams', 'calendar')
+      add('已发布成绩', exams.filter(e => e.scorePublished).length, '/admin/statistics', 'chart')
+    }
+    metrics.value = overview
+  } catch (e) { error.value = e.message }
+  finally { loading.value = false }
+}
+onMounted(load)
 
 const all = [
   { path: '/student/exams', label: '我的考试', icon: 'exam', desc: '在线作答、倒计时、自动保存、断线续答', roles: ['STUDENT'] },
@@ -59,7 +112,7 @@ const entries = computed(() => all.filter((e) => auth.has(...e.roles)))
 </script>
 
 <style scoped>
-.entry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.entry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%,280px), 1fr)); gap: 12px; }
 .entry {
   display: flex; gap: 14px; align-items: flex-start;
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -80,4 +133,18 @@ const entries = computed(() => all.filter((e) => auth.has(...e.roles)))
 .entry:hover .entry-icon { background: var(--primary); color: #fff; }
 .entry-title { font-weight: 600; margin-bottom: 2px; }
 .entry-desc { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.welcome, .next { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 22px; }
+h2 { margin: 0 0 3px; font-size: 24px; }
+h3 { margin: 6px 0; }
+.metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin-bottom: 20px; gap: 14px; }
+.metric { padding: 18px 20px; background: white; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-secondary); }
+.metric svg { color: var(--primary); }
+.metric:hover { border-color: var(--primary); }
+.metric strong { display: block; margin-top: 7px; font-size: 28px; line-height: 1.3; color: var(--text); }
+.next { background: #e8f1ff; border-color: #ccdef8; }
+@media(max-width: 850px) {
+  .metrics { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .metric { padding: 14px; font-size: 13px; }
+  .metric strong { font-size: 23px; }
+}
 </style>

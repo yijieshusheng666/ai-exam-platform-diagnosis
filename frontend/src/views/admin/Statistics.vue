@@ -78,7 +78,7 @@
 
       <div class="grid-2">
         <div class="card">
-          <div class="card-title">维度五 · 分数段分布</div>
+          <div class="card-title">维度五 · 分数段分布（百分制）</div>
           <div v-for="(v, k) in stat.scoreBands" :key="k" class="row mb8">
             <span style="width:80px">{{ k }}</span>
             <div class="bar grow"><i :style="{ width: bandPct(v) + '%' }"></i></div>

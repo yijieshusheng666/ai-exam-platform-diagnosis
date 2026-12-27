@@ -145,6 +145,7 @@ public class GradingService {
         }
 
         recomputeSessionTotal(sessionId);
+        maybeMarkSessionGraded(sessionId);
     }
 
     /**
@@ -177,6 +178,7 @@ public class GradingService {
                     answerMap.get(sq.getQuestionId()), existing);
         }
         recomputeSessionTotal(sessionId);
+        maybeMarkSessionGraded(sessionId);
     }
 
     /** 单题判分：客观题按规则判分，主观题生成模型建议并待人工确认。 */
@@ -214,7 +216,7 @@ public class GradingService {
         } else {
             // 主观题：机器建议 + 人工确认
             g.setAutoScore(null);
-            boolean answered = studentJson != null && !studentJson.isBlank()
+            boolean answered = studentJson != null && !asText(studentJson).isBlank()
                     && !"null".equals(studentJson);
             if (!answered) {
                 // 未答题目按零分计，无需进入人工队列
@@ -266,7 +268,7 @@ public class GradingService {
             return;
         }
         double max = input.scoringPoints.stream().mapToInt(p -> p.score).sum();
-        double capped = Math.min(suggestion.totalSuggestScore, max);
+        double capped = Math.max(0, Math.min(suggestion.totalSuggestScore, Math.min(max, fullScore.doubleValue())));
         g.setAiStatus("SUCCEEDED");
         g.setAiScore(BigDecimal.valueOf(capped).setScale(2, RoundingMode.HALF_UP));
         g.setAiDetail(JsonUtils.toJson(ModelSchemaValidator.PointHitView.from(suggestion)));
@@ -293,7 +295,7 @@ public class GradingService {
      */
     public Map<String, Object> gradingQueue(Long examId, String mode, Long questionId, Long studentId) {
         CurrentUser user = UserContext.require();
-        Exam exam = examService.requireExam(examId);
+        Exam exam = examService.requireReadable(examId);
 
         List<ExamSession> sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
                 .eq(ExamSession::getExamId, examId));
@@ -308,7 +310,8 @@ public class GradingService {
 
         List<Long> sessionIds = scoped.stream().map(ExamSession::getId).toList();
         if (sessionIds.isEmpty()) {
-            return Map.of("mode", mode == null ? "BY_QUESTION" : mode, "items", Collections.emptyList());
+            return Map.of("mode", mode == null ? "BY_QUESTION" : mode, "items", Collections.emptyList(),
+                    "examTitle", exam.getTitle(), "total", 0, "pendingCount", 0, "scorePublished", exam.getScorePublished());
         }
 
         LambdaQueryWrapper<Grading> qw = new LambdaQueryWrapper<Grading>()
@@ -320,7 +323,8 @@ public class GradingService {
             List<Long> sids = scoped.stream().filter(s -> Objects.equals(s.getStudentId(), studentId))
                     .map(ExamSession::getId).toList();
             if (sids.isEmpty()) {
-                return Map.of("mode", mode == null ? "BY_QUESTION" : mode, "items", Collections.emptyList());
+                return Map.of("mode", mode == null ? "BY_QUESTION" : mode, "items", Collections.emptyList(),
+                    "examTitle", exam.getTitle(), "total", 0, "pendingCount", 0, "scorePublished", exam.getScorePublished());
             }
             qw.in(Grading::getSessionId, sids);
         }
@@ -399,6 +403,7 @@ public class GradingService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("examId", exam.getId());
         result.put("examTitle", exam.getTitle());
+        result.put("scorePublished", exam.getScorePublished());
         result.put("mode", mode == null ? "BY_QUESTION" : mode);
         result.put("total", items.size());
         result.put("pendingCount", items.stream()
@@ -432,6 +437,9 @@ public class GradingService {
         }
         dataScopeService.assertSessionReadable(user, session.getStudentId(), session.getId());
 
+        if (Boolean.TRUE.equals(examService.lockExam(session.getExamId()).getScorePublished())) {
+            throw BizException.conflict("成绩已发布，请通过成绩复核更正");
+        }
         ExamSnapshotQuestion sq = examService.snapshotQuestions(session.getExamId()).stream()
                 .filter(s -> Objects.equals(s.getQuestionId(), g.getQuestionId()))
                 .findFirst().orElse(null);
@@ -449,10 +457,7 @@ public class GradingService {
         if (comment != null) {
             g.setComment(comment);
         }
-        if (pointAdjustments != null && !pointAdjustments.isEmpty()) {
-            // 教师逐条修改要点比对结果后确认
-            g.setAiDetail(JsonUtils.toJson(pointAdjustments));
-        }
+        // 保留模型原始要点与建议分，教师修正单独进入审计。
         g.setNeedsManual(false);
         g.setGraderId(user.getId());
         g.setGradedAt(LocalDateTime.now());
@@ -460,6 +465,7 @@ public class GradingService {
 
         auditService.record("GRADING_SUBMIT", "GRADING", gradingId,
                 Map.of("questionId", g.getQuestionId(),
+                        "pointAdjustments", pointAdjustments == null ? List.of() : pointAdjustments,
                         "before", before == null ? "" : before.toString(),
                         "after", g.getFinalScore().toString(),
                         "aiScore", g.getAiScore() == null ? "" : g.getAiScore().toString()));
@@ -517,9 +523,16 @@ public class GradingService {
 
     /** 预览成绩（教师确认发布前）。 */
     public Map<String, Object> scorePreview(Long examId) {
-        examService.requireExam(examId);
+        examService.requireReadable(examId);
         List<ExamSession> sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
                 .eq(ExamSession::getExamId, examId));
+        CurrentUser user = UserContext.require();
+        if (user.isTeacher()) {
+            var ids = dataScopeService.readableClassIds(user);
+            var students = sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                    .in(SysUser::getClassId, ids)).stream().map(SysUser::getId).collect(Collectors.toSet());
+            sessions = sessions.stream().filter(s -> students.contains(s.getStudentId())).toList();
+        }
         Map<Long, String> names = sessions.isEmpty() ? Collections.emptyMap()
                 : sysUserMapper.selectBatchIds(sessions.stream().map(ExamSession::getStudentId)
                         .distinct().collect(Collectors.toList())).stream()
@@ -584,6 +597,8 @@ public class GradingService {
         if (g == null) {
             throw BizException.notFound("评分记录不存在");
         }
+        var session = examSessionMapper.selectById(sessionId);
+        validateScore(session.getExamId(), questionId, newScore);
         BigDecimal old = g.getFinalScore();
         g.setFinalScore(newScore.setScale(2, RoundingMode.HALF_UP));
         g.setGraderId(operatorId);
@@ -597,9 +612,21 @@ public class GradingService {
         maybeMarkSessionGraded(sessionId);
     }
 
+    private void validateScore(Long examId, Long questionId, BigDecimal score) {
+        int max = examService.snapshotQuestion(examId, questionId).getScore();
+        if (score == null || score.signum() < 0 || score.compareTo(BigDecimal.valueOf(max)) > 0) {
+            throw new BizException("分数必须在 0 到 " + max + " 之间");
+        }
+    }
+
     /** 题目被判定为错误或作废时的处理（异常流程：题目错误）。 */
     @Transactional
     public void scoreQuestionForAll(Long examId, Long questionId, String action, BigDecimal score) {
+        examService.assertManageAll(examId);
+        if (Boolean.TRUE.equals(examService.lockExam(examId).getScorePublished())) {
+            throw BizException.conflict("成绩已发布，请通过成绩复核更正");
+        }
+        validateScore(examId, questionId, "VOID".equalsIgnoreCase(action) ? BigDecimal.ZERO : score);
         List<ExamSession> sessions = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
                 .eq(ExamSession::getExamId, examId));
         for (ExamSession s : sessions) {

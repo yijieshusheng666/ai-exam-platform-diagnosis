@@ -51,9 +51,9 @@
             </td>
             <td class="small">{{ q.creatorName }}</td>
             <td class="right nowrap">
-              <button class="small" @click="openEdit(q)">查看/修改</button>
-              <button v-if="q.status === 'DRAFT'" class="small primary" @click="submitReview(q)">提交审核</button>
-              <button v-if="q.status === 'PUBLISHED'" class="small" @click="disable(q)">停用</button>
+              <button class="small" @click="openEdit(q)">{{ canEdit(q) ? '修改' : '查看' }}</button>
+              <button v-if="q.status === 'DRAFT' && q.creatorId === auth.user.id" class="small primary" @click="submitReview(q)">提交审核</button>
+              <button v-if="q.status === 'PUBLISHED' && (auth.has('RESEARCH_LEADER') || q.creatorId === auth.user.id)" class="small" @click="disable(q)">停用</button>
             </td>
           </tr>
         </tbody>
@@ -69,6 +69,8 @@
     <!-- 录入 / 修改 -->
     <div v-if="editing" class="modal-backdrop" @click.self="editing = null">
       <div class="modal">
+        <div v-if="error" class="alert error">{{ error }}</div>
+        <fieldset :disabled="editing.readonly" style="border:0;padding:0;margin:0;min-width:0">
         <div class="modal-title">{{ editing.id ? `题目 #${editing.id}` : '录入题目' }}</div>
         <div class="grid-2">
           <div class="field">
@@ -87,7 +89,7 @@
         <div class="field"><label>题干</label><textarea v-model="editing.stem" rows="3"></textarea></div>
 
         <div v-if="needOptions" class="field">
-          <label>选项（判断题可留空，系统提供「正确 / 错误」）</label>
+          <label>选项</label>
           <div v-for="(o, i) in editing.options" :key="i" class="row mb8">
             <input v-model="o.key" style="width:60px" />
             <input v-model="o.content" class="grow" />
@@ -97,7 +99,7 @@
         </div>
 
         <div class="field">
-          <label>标准答案（多选与填空用英文逗号分隔多项）</label>
+          <label>标准答案（判断题填 T 或 F，多选与填空用英文逗号分隔多项）</label>
           <input v-model="editing.answerText" />
         </div>
         <div class="field"><label>解析</label><textarea v-model="editing.analysis"></textarea></div>
@@ -129,9 +131,10 @@
           </div>
         </div>
 
+        </fieldset>
         <div class="modal-footer">
-          <button @click="editing = null">取消</button>
-          <button class="primary" @click="save">保存</button>
+          <button @click="editing = null">关闭</button>
+          <button v-if="!editing.readonly" class="primary" @click="save">保存</button>
         </div>
       </div>
     </div>
@@ -169,7 +172,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import api, { download } from '@/api'
-import { QUESTION_TYPE_LABEL, DIFFICULTY_LABEL } from '@/stores/auth'
+import { auth, QUESTION_TYPE_LABEL, DIFFICULTY_LABEL } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
@@ -186,7 +189,7 @@ const error = ref('')
 const msg = ref('')
 
 const totalPages = computed(() => Math.max(1, Math.ceil((page.value.total || 0) / pageSize)))
-const needOptions = computed(() => editing.value && ['SINGLE', 'MULTI', 'JUDGE'].includes(editing.value.type))
+const needOptions = computed(() => editing.value && ['SINGLE', 'MULTI'].includes(editing.value.type))
 
 function statusTag(s) {
   return { DRAFT: '', PENDING_REVIEW: 'warn', PUBLISHED: 'success', DISABLED: 'danger' }[s] || ''
@@ -216,6 +219,7 @@ function blank() {
 }
 
 function openCreate() {
+  error.value = ''
   editing.value = blank()
   if (kps.value.length) {
     editing.value.primaryKpId = kps.value[0].id
@@ -223,11 +227,15 @@ function openCreate() {
   }
 }
 
+function canEdit(q) {
+  return q.status === 'DRAFT' && (q.creatorId === auth.user.id || auth.has('RESEARCH_LEADER'))
+}
 function openEdit(q) {
+  error.value = ''
   const opts = (q.options || []).map((o) => ({ ...o }))
   const ans = q.answer
   editing.value = {
-    id: q.id, type: q.type, stem: q.stem, options: opts,
+    readonly: !canEdit(q), id: q.id, type: q.type, stem: q.stem, options: opts,
     answerText: Array.isArray(ans) ? ans.join(',') : (ans ?? ''),
     analysis: q.analysis || '',
     pointsText: (q.scoringPoints || []).map((p) => `${p.point}:${p.score}`).join('|'),
@@ -265,7 +273,7 @@ async function save() {
       cognitiveLevel: e.cognitiveLevel || null,
       source: e.source || null,
       discrimination: e.discrimination === '' ? null : Number(e.discrimination),
-      kpIds: e.kpIds, primaryKpId: e.primaryKpId
+      kpIds: [...new Set([...e.kpIds, e.primaryKpId])], primaryKpId: e.primaryKpId
     }
     if (e.type === 'SHORT') {
       body.scoringPoints = e.pointsText.split('|').filter(Boolean).map((seg) => {

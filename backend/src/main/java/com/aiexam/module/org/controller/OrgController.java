@@ -131,6 +131,13 @@ public class OrgController {
         return ApiResponse.ok(orgService.assignTeaching(teacherId, classId, subjectId));
     }
 
+    @org.springframework.web.bind.annotation.DeleteMapping("/teaching-assignments/{id}")
+    @RequireRole({Role.SYS_ADMIN})
+    public ApiResponse<Void> removeTeaching(@PathVariable Long id) {
+        orgService.removeTeaching(id);
+        return ApiResponse.ok();
+    }
+
     @GetMapping("/teaching-assignments")
     @RequireRole({Role.SYS_ADMIN, Role.ACADEMIC_ADMIN, Role.RESEARCH_LEADER, Role.TEACHER})
     public ApiResponse<List<TeachingAssignment>> teachingAssignments(

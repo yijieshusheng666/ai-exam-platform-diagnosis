@@ -13,6 +13,8 @@ public class SpaForwardController {
     @GetMapping({
             "/login",
             "/home",
+            "/student/exams/{id}/take",
+            "/teacher/grading/{id}",
             "/student/{path:[^\\.]*}",
             "/teacher/{path:[^\\.]*}",
             "/admin/{path:[^\\.]*}"

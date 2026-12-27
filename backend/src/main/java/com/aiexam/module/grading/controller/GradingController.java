@@ -103,6 +103,7 @@ public class GradingController {
     @PostMapping("/exams/{id}/publish-scores")
     @RequireRole({Role.TEACHER, Role.RESEARCH_LEADER, Role.ACADEMIC_ADMIN})
     public ApiResponse<Map<String, Object>> publishScores(@PathVariable Long id) {
+        examService.assertManageAll(id);
         long pending = gradingService.pendingCount(id);
         if (pending > 0) {
             return ApiResponse.fail(409, "仍有 " + pending + " 道题未完成评分，不能发布成绩");

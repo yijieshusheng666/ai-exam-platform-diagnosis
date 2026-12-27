@@ -58,13 +58,13 @@
               <td><span class="tag" :class="p.hit ? 'success' : 'danger'">{{ p.hit ? '命中' : '未命中' }}</span></td>
               <td>{{ p.suggestScore }}</td>
               <td class="small">{{ p.reason }}</td>
-              <td><input v-model.number="p.suggestScore" type="number" min="0" style="width:80px" /></td>
+              <td><input :disabled="queue.scorePublished || auth.has('ACADEMIC_ADMIN')" v-model.number="p.adjustedScore" type="number" min="0" style="width:80px" /></td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <div class="row">
+      <div v-if="!queue.scorePublished && auth.has('TEACHER', 'RESEARCH_LEADER')" class="row">
         <div class="grow">
           <label class="small muted">最终分（以教师确认为准）</label>
           <input v-model.number="scores[it.gradingId]" type="number" min="0" :max="it.fullScore" step="0.5" />
@@ -85,7 +85,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '@/api'
-import { AI_STATUS_LABEL } from '@/stores/auth'
+import { auth, AI_STATUS_LABEL } from '@/stores/auth'
 
 const route = useRoute()
 const examId = route.params.examId
@@ -108,6 +108,7 @@ async function load() {
   try {
     queue.value = await api.get(`/exams/${examId}/grading-queue`, { mode: mode.value })
     for (const it of queue.value.items) {
+      for (const p of it.aiDetail || []) p.adjustedScore = p.suggestScore
       if (scores[it.gradingId] === undefined) {
         scores[it.gradingId] = it.finalScore ?? it.aiScore ?? it.autoScore ?? 0
       }
@@ -118,12 +119,13 @@ async function load() {
 async function submit(it) {
   error.value = ''
   try {
+    if (scores[it.gradingId] === '') throw new Error('请填写最终分')
     const body = {
       finalScore: Number(scores[it.gradingId]),
       comment: comments[it.gradingId] || null
     }
     if (it.type === 'SHORT' && it.aiDetail && it.aiDetail.length) {
-      body.pointAdjustments = it.aiDetail
+      body.pointAdjustments = it.aiDetail.map(({point, adjustedScore}) => ({point, adjustedScore}))
     }
     const r = await api.put(`/gradings/${it.gradingId}`, body)
     msg.value = `已确认：最终分 ${r.finalScore}（模型建议 ${r.aiScore ?? '—'} 已留痕）`
