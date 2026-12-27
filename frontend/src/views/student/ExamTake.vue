@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="room">
     <div v-if="error" class="alert error">{{ error }}</div>
 
     <div v-if="paper && !paper.contentAvailable" class="card">
@@ -16,101 +16,103 @@
       <button v-if="error" @click="load">重试</button><span v-else>正在恢复答题进度…</span>
     </div>
     <div v-else-if="!submitResult">
-      <div class="exam-bar">
-        <div>
-          <strong>{{ paper.title }}</strong>
-          <span class="muted small"> · 共 {{ paper.questions.length }} 题 / {{ paper.totalScore }} 分</span>
-        </div>
-        <div class="row gap8">
+      <header class="exam-bar">
+        <div class="paper-name"><Brand /><span :title="paper.title">{{ paper.title }}</span></div>
+        <div class="sync" role="status">
           <span v-if="offline" class="tag danger">同步中断</span>
-          <span class="small muted" role="status">{{ saveState }}</span>
-          <span class="countdown" :class="{ danger: remain < 300 }">{{ fmt(remain) }}</span>
+          <template v-else><i :class="{ ok: saveState === '已同步' }"></i>{{ savedAt && saveState === '已同步' ? '已自动保存 · ' + savedAt : saveState }}</template>
+        </div>
+        <div class="tools">
+          <span class="countdown" :class="{ danger: remain < 300 }"><Icon name="clock" :size="18" /> 剩余 <b>{{ fmt(remain) }}</b></span>
           <button class="primary" v-if="paper.allowEarlySubmit" :disabled="submitting || !remain" @click="confirmSubmit()">
             {{ submitting ? '提交中…' : '交卷' }}
           </button>
           <span v-else class="tag">到时自动交卷</span>
         </div>
-      </div>
+      </header>
       <div v-if="storageError" class="alert error">浏览器无法暂存答案，请保持联网，等待同步后再离开。</div>
       <div v-if="warning && remain" role="alert" class="alert warn">{{ warning }}</div>
       <div v-if="!remain" class="alert info">时间已到，作答已锁定。<button @click="confirmSubmit(true)" :disabled="submitting">确认交卷状态</button></div>
       <div class="exam-body" :inert="submitting || !remain ? '' : null">
         <div class="q-panel card">
           <div v-if="cur" class="q-head">
-            <span class="tag primary">第 {{ curIndex + 1 }} 题</span>
-            <span class="tag">{{ cur.typeLabel }}</span>
-            <span class="tag">{{ cur.score }} 分</span>
-            <button class="small" :class="{ primary: marked[cur.questionId] }" @click="toggleMark">
-              {{ marked[cur.questionId] ? '已标记' : '标记本题' }}
+            <strong>第 {{ curIndex + 1 }} 题 · {{ cur.typeLabel }}</strong>
+            <span class="tag primary">{{ cur.score }} 分</span>
+            <button :aria-pressed="!!marked[cur.questionId]" :class="{ primary: marked[cur.questionId] }" @click="toggleMark">
+              <Icon name="flag" :size="18" /> {{ marked[cur.questionId] ? '取消标记' : '标记待查' }}
             </button>
           </div>
+          <div class="question">
+            <div v-if="cur" class="stem">{{ cur.stem }}</div>
+            <div v-if="cur && hasOptions(cur)">
+              <button :aria-pressed="isSelected(o.key)" v-for="o in cur.options" :key="o.key" class="option"
+                :class="{ selected: isSelected(o.key) }" @click="choose(o.key)">
+                <i :class="{ square: cur.type === 'MULTI' }"></i>
+                <span>{{ o.key }}. {{ o.content }}</span>
+              </button>
+            </div>
 
-          <div v-if="cur" class="stem mb16">{{ cur.stem }}</div>
+            <div v-else-if="cur && cur.type === 'BLANK'">
+              <div v-for="(_, i) in blankSlots" :key="i" class="field">
+                <label>第 {{ i + 1 }} 空</label>
+                <input :aria-label="'第' + (i+1) + '空'" :value="(answers[cur.questionId] || [])[i] || ''"
+                  @input="setBlank(i, $event.target.value)" />
+              </div>
+            </div>
 
-          <div v-if="cur && hasOptions(cur)">
-            <button :aria-pressed="isSelected(o.key)" v-for="o in cur.options" :key="o.key" class="option"
-              :class="{ selected: isSelected(o.key) }" @click="choose(o.key)">
-              <span class="key">{{ o.key }}.</span>
-              <span>{{ o.content }}</span>
-            </button>
-          </div>
-
-          <div v-else-if="cur && cur.type === 'BLANK'">
-            <div v-for="(_, i) in blankSlots" :key="i" class="field">
-              <label>第 {{ i + 1 }} 空</label>
-              <input :value="(answers[cur.questionId] || [])[i] || ''"
-                @input="setBlank(i, $event.target.value)" />
+            <div v-else-if="cur">
+              <textarea rows="6" aria-label="答案" :value="answers[cur.questionId] || ''"
+                placeholder="请作答…" @input="setText($event.target.value)"></textarea>
             </div>
           </div>
-
-          <div v-else-if="cur">
-            <textarea :value="answers[cur.questionId] || ''"
-              placeholder="请作答…" @input="setText($event.target.value)"></textarea>
-          </div>
-
-          <div class="row mt16">
-            <button :disabled="curIndex === 0" @click="curIndex--">上一题</button>
-            <button :disabled="curIndex === paper.questions.length - 1" @click="curIndex++">下一题</button>
+          <div class="q-foot">
+            <button :disabled="curIndex === 0" @click="move(curIndex - 1)">上一题</button>
+            <button class="primary" :disabled="curIndex === paper.questions.length - 1" @click="move(curIndex + 1)">下一题</button>
           </div>
         </div>
 
-        <div class="card-panel card">
-          <div class="card-title">答题卡</div>
+        <aside class="card-panel card">
+          <h2 class="q-head">答题卡</h2>
+          <div class="legend">
+            <span><i class="dot answered"></i>已答 {{ countAnswered }}</span>
+            <span><i class="dot"></i>未答 {{ paper.questions.length - countAnswered }}</span>
+            <span><i class="dot marked"></i>标记 {{ countMarked }}</span>
+          </div>
           <div class="qcard">
             <button v-for="(q, i) in paper.questions" :key="q.questionId" class="qnum"
-              :class="[stateOf(q.questionId), { current: i === curIndex }]" @click="curIndex = i">{{ i + 1 }}</button>
+              :aria-current="i === curIndex ? 'step' : null"
+              :aria-label="'第 ' + (i+1) + ' 题，' + (hasAnswer(q.questionId) ? '已答' : '未答') + (marked[q.questionId] ? '，已标记' : '')"
+              :class="{ answered: hasAnswer(q.questionId), marked: marked[q.questionId], current: i === curIndex }"
+              @click="move(i)">{{ i + 1 }}</button>
           </div>
-          <div class="legend mt16">
-            <span><i class="dot answered"></i>已答 {{ countAnswered }}</span>
-            <span><i class="dot marked"></i>标记 {{ countMarked }}</span>
-            <span><i class="dot"></i>未答 {{ paper.questions.length - countAnswered }}</span>
-          </div>
-        </div>
+          <div class="muted hint">作答后自动保存 · 共 {{ paper.questions.length }} 题 / {{ paper.totalScore }} 分</div>
+        </aside>
       </div>
     </div>
 
-    <div v-if="submitResult" class="modal-backdrop">
-      <div class="modal">
-        <div class="modal-title">交卷结果</div>
-        <div class="alert success">
-          交卷成功（{{ submitResult.submitType === 'AUTO' ? '到时自动交卷' : '主动交卷' }}）
-        </div>
-        <div class="muted small">提交时间：{{ submitResult.submittedAt }}</div>
-        <div v-if="submitResult.submitType === 'AUTO' && pending.size" class="alert warn">仍有未上传的答案，请在考试窗口结束前从考试列表申请补交。</div>
-        <div v-if="submitResult.diffCount" class="alert warn mt8">
-          客户端与服务端记录存在 {{ submitResult.diffCount }} 处差异，已以客户端为准并记录。
-        </div>
-        <div class="modal-footer">
-          <button class="primary" @click="$router.push('/student/exams')">返回考试列表</button>
-        </div>
+    <ModalPanel v-if="submitResult">
+      <div class="modal-title">交卷结果</div>
+      <div class="alert success">
+        交卷成功（{{ submitResult.submitType === 'AUTO' ? '到时自动交卷' : '主动交卷' }}）
       </div>
-    </div>
+      <div class="muted small">提交时间：{{ submitResult.submittedAt }}</div>
+      <div v-if="submitResult.submitType === 'AUTO' && pending.size" class="alert warn">仍有未上传的答案，请在考试窗口结束前从考试列表申请补交。</div>
+      <div v-if="submitResult.diffCount" class="alert warn mt8">
+        客户端与服务端记录存在 {{ submitResult.diffCount }} 处差异，已以客户端为准并记录。
+      </div>
+      <div class="modal-footer">
+        <button class="primary" @click="$router.push('/student/exams')">返回考试列表</button>
+      </div>
+    </ModalPanel>
   </div>
 </template>
 
 <script setup>
+import ModalPanel from '@/components/ModalPanel.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
+import Brand from '@/components/Brand.vue'
+import Icon from '@/components/Icon.vue'
 import api from '@/api'
 import { auth } from '@/stores/auth'
 import { draftKey, readDraft, storeDraft } from '@/examDraft'
@@ -150,18 +152,16 @@ function hasAnswer(qid) {
   if (Array.isArray(v)) return v.some((x) => x !== '' && x !== null && x !== undefined)
   return String(v).trim() !== ''
 }
-function stateOf(qid) {
-  if (marked.value[qid]) return 'marked'
-  return hasAnswer(qid) ? 'answered' : ''
+function move(index) {
+  curIndex.value = index
+  window.scrollTo(0,0)
 }
 function isSelected(key) {
   const v = answers.value[cur.value.questionId]
   return Array.isArray(v) ? v.includes(key) : v === key
 }
 function fmt(s) {
-  const m = Math.floor(s / 60)
-  const x = s % 60
-  return `${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}`
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, '0')).join(':')
 }
 
 function choose(key) {
@@ -201,6 +201,7 @@ let delay
 let endTime
 let disposed = false
 const pending = new Map()
+const savedAt = ref('')
 const saveState = ref('正在恢复答案…')
 const ready = ref(false)
 const warning = ref('')
@@ -226,6 +227,7 @@ async function flushLocal() {
     while (pending.size && !submitting.value && !disposed && remain.value > 0) {
       const [id, item] = pending.entries().next().value
       await api.post('/sessions/' + paper.value.sessionId + '/answers', item)
+      savedAt.value = new Date().toTimeString().slice(0,5)
       if (pending.get(id) === item) pending.delete(id)
       persist()
       offline.value = false
@@ -356,44 +358,77 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.room > .card, .room > .alert, .exam-bar ~ .alert { margin: 18px auto; width: min(94%, 1400px); }
 .exam-bar {
-  background: #fff; border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 12px 18px; margin-bottom: 16px;
-  display: flex; justify-content: space-between; align-items: center; gap: 12px;
-  position: sticky; top: 52px; z-index: 20;
-  box-shadow: var(--shadow-sm);
+  background: white; border-bottom: 1px solid var(--border); padding: 0 24px;
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px;
+  position: sticky; top: 0; z-index: 20; min-height: 76px;
 }
-.countdown {
-  font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums;
-  color: var(--text); padding: 2px 10px; border-radius: var(--radius-sm);
-  background: var(--panel-soft); border: 1px solid var(--border);
+.paper-name, .tools, .sync, .countdown { display: flex; align-items: center; gap: 8px; }
+.paper-name { min-width: 0; gap: 24px; }
+.paper-name > span:last-child { border-left: 1px solid var(--border); padding-left: 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tools { justify-content: flex-end; gap: 16px; }
+.sync { color: var(--muted); }
+.sync i { width: 9px; height: 9px; border-radius: 50%; background: #e3af53; }
+.sync i.ok { background: #81b59a; }
+.countdown { padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-sm); white-space: nowrap; }
+.countdown b { font: 15px Consolas,monospace; }
+.countdown.danger { color: var(--danger); background: var(--danger-soft); }
+.exam-body { max-width: 1500px; margin: 0 auto; padding: 44px 34px; display: grid; grid-template-columns: minmax(0,1fr) 350px; gap: 26px; align-items: start; }
+.exam-body .card { padding: 0; margin: 0; }
+.q-head, .q-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; margin: 0; min-height: 80px; }
+.q-head { border-bottom: 1px solid var(--border); font-size: 18px; font-weight: 600; }
+.q-head .tag { font-size: 14px; font-weight: 400; }
+.q-head button { margin-left: auto; font-size: 14px; font-weight: 400; padding-inline: 12px; }
+.q-foot { justify-content: space-between; border-top: 1px solid var(--border); }
+.question { padding: 24px; }
+.stem { font-size: 19px; line-height: 1.65; margin-bottom: 24px; }
+.option { min-height: 64px; margin: 12px 0 0; padding: 12px 17px; font-size: 19px; align-items: center; gap: 14px; border-color: var(--border); }
+.option i { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1px solid #b7bab8; }
+.option i.square { border-radius: 4px; }
+.option.selected { border-color: var(--primary); color: var(--primary); }
+.option.selected i { border: 5px solid #43698f; background: white; }
+.card-panel { position: sticky; top: 100px; max-height: calc(100dvh - 124px); overflow: auto; }
+.legend { padding: 24px; display: flex; gap: 24px; color: var(--text-secondary); }
+.dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #e7e7e4; margin-right: 8px; vertical-align: -1px; }
+.dot.answered { background: #a6b2c4; }
+.dot.marked { background: #f2bf60; }
+.qcard { padding: 0 24px; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 12px; }
+.qnum { position: relative; padding: 0; height: 50px; font-size: 19px; border-color: var(--border); }
+.qnum.answered { background: #e9edf1; color: var(--primary); border-color: transparent; }
+.qnum.marked::after { content: ''; position: absolute; top: -3px; right: -3px; width: 10px; height: 10px; border-radius: 50%; background: #f2be5d; border: 1px solid white; }
+.qnum.current { border: 2px solid var(--primary); color: var(--primary); }
+.hint { margin: 20px 24px 24px; }
+@media(max-width:1000px) {
+  .exam-body { padding: 22px 16px; grid-template-columns: minmax(0,1fr) 294px; gap: 14px; }
+  .paper-name :deep(small) { display: none; }
+  .paper-name { gap: 12px; }
+  .paper-name > span:last-child { padding-left: 12px; }
+  .legend { gap: 12px; padding-inline: 14px; }
+  .qcard { padding-inline: 14px; gap: 8px; }
 }
-.countdown.danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
-
-.exam-body { display: flex; gap: 16px; align-items: flex-start; }
-.q-panel { flex: 1; min-width: 0; margin-bottom: 0; }
-.card-panel { width: 232px; flex-shrink: 0; position: sticky; top: 120px; margin-bottom: 0; }
-.q-head { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
-
-.qcard { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-.qnum {
-  padding: 0; height: 32px; font-size: 13px; border-radius: var(--radius-sm);
-  border: 1px solid var(--border); background: #fff; color: var(--text-secondary);
+@media(max-width:780px) {
+  .exam-body { grid-template-columns: minmax(0,1fr); padding: 14px; }
+  .card-panel { position: static; max-height: none; }
+  .exam-bar { padding: 10px 14px; grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
+  .paper-name { grid-column: 1/-1; }
+  .paper-name :deep(.brand) { font-size: 15px; }
+  .paper-name :deep(.mark) { width: 24px; height: 24px; }
+  .sync { font-size: 12px; gap: 4px; overflow-wrap: anywhere; }
+  .tools { gap: 6px; }
+  .countdown { gap: 4px; padding-inline: 6px; font-size: 12px; }
+  .tools button { padding-inline: 10px; }
+  .q-head, .q-foot { padding: 12px 14px; min-height: 56px; gap: 6px; }
+  .q-head, .stem, .option { font-size: 16px; }
+  .q-head button { font-size: 13px; padding-inline: 7px; }
+  .question { padding: 16px 14px; }
+  .option { min-height: 50px; gap: 10px; }
+  .qnum { font-size: 16px; height: 44px; }
+  .legend, .hint { font-size: 13px; }
 }
-.qnum:hover { border-color: var(--border-strong); background: var(--panel-soft); }
-.qnum.answered { background: var(--primary-soft); border-color: var(--primary-soft-border); color: var(--primary-hover); font-weight: 600; }
-.qnum.marked { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); font-weight: 600; }
-.qnum.current { box-shadow: 0 0 0 2px rgba(77, 142, 232, .35); }
-
-.legend { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--border-strong); margin-right: 6px; vertical-align: -1px; }
-.dot.answered { background: var(--primary-soft); border-color: var(--primary-soft-border); }
-.dot.marked { background: var(--warn-soft); border-color: var(--warn-border); }
-
-@media (max-width: 960px) {
-  .exam-bar { flex-wrap: wrap; padding: 10px; gap: 6px; }
-  .exam-body { flex-direction: column; }
-  .q-panel { width: 100%; }
-  .card-panel { width: 100%; position: static; }
+@media(max-width:365px) {
+  .exam-bar { padding-inline: 10px; }
+  .countdown svg { display: none; }
+  .sync i { display: none; }
 }
 </style>

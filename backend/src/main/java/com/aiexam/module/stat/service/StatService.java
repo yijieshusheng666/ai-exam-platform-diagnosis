@@ -12,6 +12,8 @@ import com.aiexam.module.exam.mapper.ExamMapper;
 import com.aiexam.module.exam.mapper.ExamSessionMapper;
 import com.aiexam.module.exam.service.ExamService;
 import com.aiexam.module.kp.entity.KnowledgePoint;
+import com.aiexam.module.grading.entity.Grading;
+import com.aiexam.module.grading.mapper.GradingMapper;
 import com.aiexam.module.kp.mapper.KnowledgePointMapper;
 import com.aiexam.module.org.entity.ClassInfo;
 import com.aiexam.module.org.entity.Subject;
@@ -56,6 +58,7 @@ public class StatService {
     private final SysUserMapper sysUserMapper;
     private final KnowledgePointMapper knowledgePointMapper;
     private final DataScopeService dataScopeService;
+    private final GradingMapper gradingMapper;
     private final AuditService auditService;
 
     public StatService(ExamMapper examMapper,
@@ -69,6 +72,7 @@ public class StatService {
                        SysUserMapper sysUserMapper,
                        KnowledgePointMapper knowledgePointMapper,
                        DataScopeService dataScopeService,
+                       GradingMapper gradingMapper,
                        AuditService auditService) {
         this.examMapper = examMapper;
         this.examClassMapper = examClassMapper;
@@ -81,6 +85,7 @@ public class StatService {
         this.sysUserMapper = sysUserMapper;
         this.knowledgePointMapper = knowledgePointMapper;
         this.dataScopeService = dataScopeService;
+        this.gradingMapper = gradingMapper;
         this.auditService = auditService;
     }
 
@@ -200,6 +205,14 @@ public class StatService {
         }
         kpRows.sort((a, b) -> ((BigDecimal) a.get("avgMastery")).compareTo((BigDecimal) b.get("avgMastery")));
 
+        // 只统计当前数据范围内的待阅记录，不加载答案和评语。
+        Map<Long, Long> pendingBySession = sessions.isEmpty() ? Map.of() :
+                gradingMapper.selectList(new LambdaQueryWrapper<Grading>()
+                        .select(Grading::getSessionId)
+                        .in(Grading::getSessionId, sessions.stream().map(ExamSession::getId).toList())
+                        .isNull(Grading::getFinalScore))
+                        .stream().collect(Collectors.groupingBy(Grading::getSessionId, Collectors.counting()));
+
         // 维度四：考试整体
         List<Map<String, Object>> examRows = new ArrayList<>();
         for (Exam exam : exams) {
@@ -212,6 +225,8 @@ public class StatService {
             r.put("scorePublished", exam.getScorePublished());
             r.put("sessionCount", es.size());
             r.put("submittedCount", es.stream().filter(s -> !"IN_PROGRESS".equals(s.getStatus())).count());
+            r.put("pendingCount", es.stream().mapToLong(s -> pendingBySession.getOrDefault(s.getId(), 0L)).sum());
+            r.put("scoreCount", es.stream().filter(s -> s.getTotalScore() != null).count());
             r.put("avgScore", avgScore(es));
             examRows.add(r);
         }

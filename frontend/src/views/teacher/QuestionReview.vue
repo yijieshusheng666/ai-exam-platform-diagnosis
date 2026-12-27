@@ -1,12 +1,16 @@
 <template>
   <div>
-    <h2 class="page-title">题目审核</h2>
+    <div class="page-head">
+      <div><h2 class="page-title">题目审核</h2><div class="muted">待审核 {{ total }} 道 · 通过后可用于自动组卷</div></div>
+      <button @click="load"><Icon name="refresh" :size="16" /> 刷新</button>
+    </div>
     <div v-if="error" class="alert error">{{ error }}</div>
     <div v-if="msg" class="alert success">{{ msg }}</div>
 
-    <div class="card">
-      <div class="card-title">待审题目（{{ list.length }}）</div>
-      <EmptyState v-if="!list.length" icon="review" text="没有待审题目" hint="教师提交审核的题目会出现在这里" />
+    <div v-if="!list.length" class="card">
+      <EmptyState icon="review" text="没有待审题目" hint="教师提交审核的题目会出现在这里" />
+    </div>
+    <div v-else>
       <div v-for="q in list" :key="q.id" class="card">
         <div class="row mb8">
           <span class="tag">#{{ q.id }}</span>
@@ -31,7 +35,7 @@
         <div class="row">
           <input v-model="comments[q.id]" class="grow" placeholder="退回修改时必须填写退回意见" />
           <button class="primary" @click="review(q, true)">审核通过</button>
-          <button class="danger" @click="review(q, false)">退回修改</button>
+          <button class="secondary" @click="review(q, false)">退回修改</button>
         </div>
       </div>
     </div>
@@ -45,6 +49,7 @@ import Icon from '@/components/Icon.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const list = ref([])
+const total = ref(0)
 const comments = ref({})
 const error = ref('')
 const msg = ref('')
@@ -55,6 +60,7 @@ async function load() {
   try {
     const r = await api.get('/questions', { status: 'PENDING_REVIEW', pageNo: 1, pageSize: 100 })
     list.value = r.records
+    total.value = r.total
   } catch (e) { error.value = e.message }
 }
 

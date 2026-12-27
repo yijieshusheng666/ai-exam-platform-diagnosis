@@ -422,6 +422,24 @@ public class DiagnosisService {
         result.put("studentId", studentId);
         result.put("studentName", student.getRealName());
         result.put("examId", targetExamId);
+        if (student.getClassId() != null && Boolean.TRUE.equals(examService.requireExam(targetExamId).getScorePublished())) {
+            // 同场、同班、有成绩的学生参与排名。并列同名次，只返回汇总值。
+            List<Long> classmates = sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                            .select(SysUser::getId)
+                            .eq(SysUser::getRole, "STUDENT").eq(SysUser::getClassId, student.getClassId()))
+                    .stream().map(SysUser::getId).toList();
+            if (!classmates.isEmpty()) {
+                List<ExamSession> scored = examSessionMapper.selectList(new LambdaQueryWrapper<ExamSession>()
+                        .select(ExamSession::getStudentId, ExamSession::getTotalScore)
+                        .eq(ExamSession::getExamId, targetExamId).in(ExamSession::getStudentId, classmates)
+                        .isNotNull(ExamSession::getTotalScore));
+                scored.stream().filter(s -> studentId.equals(s.getStudentId())).findFirst().ifPresent(mine -> {
+                    result.put("classSize", scored.size());
+                    result.put("classRank", 1 + scored.stream()
+                            .filter(s -> s.getTotalScore().compareTo(mine.getTotalScore()) > 0).count());
+                });
+            }
+        }
         result.put("items", rows);
         result.put("weakItems", weak);
         result.put("weakThreshold", WEAK_THRESHOLD);

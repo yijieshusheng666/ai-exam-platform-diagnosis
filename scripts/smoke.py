@@ -76,6 +76,8 @@ def main():
     call(path + '/publish-scores', t, {}, code=409)
     queue = call(path + '/grading-queue', t)
     assert queue['pendingCount'] == 1, queue['pendingCount']
+    stats = '/statistics?examId=' + str(exam['id'])
+    assert call(stats, t)['byExam'][0]['pendingCount'] == queue['pendingCount']
     item = next(i for i in queue['items'] if i['type'] == 'SHORT')
     grade = f"/gradings/{item['gradingId']}"
     call(grade, t, dict(finalScore=11), 'PUT', 400)
@@ -88,7 +90,10 @@ def main():
         if call(path, a)['status'] == 'DIAGNOSED':
             break
         time.sleep(.2)
-    assert call('/diagnosis/student/6?examId=' + str(exam['id']), a)['items']
+    diagnosis = call('/diagnosis/student/6?examId=' + str(exam['id']), a)
+    assert diagnosis['items'] and diagnosis['classRank'] == 1 and diagnosis['classSize'] == 1
+    summary = call(stats, t)['byExam'][0]
+    assert summary['pendingCount'] == 0 and summary['scoreCount'] == 1
     review = call(sp + '/score-review', a, dict(questionId=item['questionId'], reason='请复核步骤分'))
     review_path = f"/score-reviews/{review['id']}"
     call(review_path, t, dict(approved=True, newScore=12), 'PUT', 400)

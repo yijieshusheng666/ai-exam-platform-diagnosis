@@ -1,26 +1,20 @@
 <template>
   <div>
-    <h2 class="page-title">阅卷 · {{ queue.examTitle || '' }}</h2>
-    <div v-if="error" class="alert error">{{ error }}</div>
-    <div v-if="msg" class="alert success">{{ msg }}</div>
-
-    <div class="card">
+    <div class="page-head">
+      <div><h2 class="page-title">在线阅卷</h2><div class="muted">{{ queue.examTitle }} · 共 {{ queue.total }} 条，待评分 {{ queue.pendingCount }} 条</div></div>
       <div class="row">
-        <label class="row gap8" style="width:auto">
-          <input type="radio" value="BY_QUESTION" v-model="mode" style="width:auto" @change="load" /> 按题阅卷
-        </label>
-        <label class="row gap8" style="width:auto">
-          <input type="radio" value="BY_STUDENT" v-model="mode" style="width:auto" @change="load" /> 按人阅卷
-        </label>
-        <label class="row gap8" style="width:auto">
-          <input type="checkbox" v-model="onlyPending" style="width:auto" /> 只看待评分
-        </label>
-        <span class="tag">共 {{ queue.total }} 条</span>
-        <span class="tag warn">待评分 {{ queue.pendingCount }}</span>
+        <router-link to="/teacher/exams">返回考试计划</router-link>
         <button @click="load">刷新</button>
       </div>
     </div>
-
+    <div v-if="error" class="alert error">{{ error }}</div>
+    <div v-if="msg" class="alert success">{{ msg }}</div>
+    <div class="tabs">
+      <button class="tab" :class="{ active: mode === 'BY_QUESTION' }" @click="mode = 'BY_QUESTION'; load()">按题阅卷</button>
+      <button class="tab" :class="{ active: mode === 'BY_STUDENT' }" @click="mode = 'BY_STUDENT'; load()">按人阅卷</button>
+      <div class="grow"></div>
+      <label class="row gap8"><input type="checkbox" v-model="onlyPending" /> 只看待评分</label>
+    </div>
     <div v-for="it in shown" :key="it.gradingId" class="card">
       <div class="row mb8">
         <span class="tag primary">第 {{ it.seq }} 题</span>
@@ -50,15 +44,15 @@
         <div v-if="it.aiStatus !== 'SUCCEEDED'" class="alert warn">
           模型建议不可用，该题转为纯人工评分。客观题判分不受影响。
         </div>
-        <table v-if="it.aiDetail && it.aiDetail.length">
+        <table class="compact" v-if="it.aiDetail && it.aiDetail.length">
           <thead><tr><th>评分要点</th><th>命中</th><th>建议分</th><th>判断理由</th><th>教师修正分</th></tr></thead>
           <tbody>
             <tr v-for="(p, i) in it.aiDetail" :key="i">
-              <td>{{ p.point }}</td>
-              <td><span class="tag" :class="p.hit ? 'success' : 'danger'">{{ p.hit ? '命中' : '未命中' }}</span></td>
-              <td>{{ p.suggestScore }}</td>
-              <td class="small">{{ p.reason }}</td>
-              <td><input :disabled="queue.scorePublished || auth.has('ACADEMIC_ADMIN')" v-model.number="p.adjustedScore" type="number" min="0" style="width:80px" /></td>
+              <td data-label="评分要点">{{ p.point }}</td>
+              <td data-label="命中"><span class="tag" :class="p.hit ? 'success' : 'danger'">{{ p.hit ? '命中' : '未命中' }}</span></td>
+              <td data-label="建议分">{{ p.suggestScore }}</td>
+              <td data-label="判断理由" class="small">{{ p.reason }}</td>
+              <td data-label="教师修正分"><input :disabled="queue.scorePublished || auth.has('ACADEMIC_ADMIN')" v-model.number="p.adjustedScore" type="number" min="0" style="width:80px" /></td>
             </tr>
           </tbody>
         </table>
@@ -77,13 +71,16 @@
       </div>
     </div>
 
-    <div v-if="!shown.length" class="card empty">没有需要阅卷的条目</div>
+    <div v-if="!shown.length && !error" class="card">
+      <EmptyState icon="grading" :text="queue.total ? '没有待评分的题目' : '暂无已提交的答卷'" :hint="queue.total ? '取消勾选「只看待评分」可查看全部评分记录' : '学生交卷后可在这里阅卷'" />
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
+import EmptyState from '@/components/EmptyState.vue'
 import api from '@/api'
 import { auth, AI_STATUS_LABEL } from '@/stores/auth'
 

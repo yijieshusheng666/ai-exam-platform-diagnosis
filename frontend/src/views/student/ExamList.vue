@@ -1,12 +1,15 @@
 <template>
   <div>
-    <h2 class="page-title">我的考试</h2>
-    <div class="row mb16">
+    <div class="page-head">
+      <div><h2 class="page-title">我的考试</h2><div class="muted">共 {{ shown.length }} 场考试 · 开始作答后将连续计时</div></div>
+      <div class="row">
+      <router-link v-if="query.examId" to="/student/exams">查看全部考试</router-link>
       <select v-model="filter" aria-label="筛选考试" style="max-width:180px">
         <option value="">全部考试</option>
         <option v-for="s in states" :key="s">{{ s }}</option>
       </select>
       <button :disabled="loading" @click="load">刷新</button>
+      </div>
     </div>
     <div v-if="error" class="alert error" role="alert">{{ error }}</div>
     <div v-if="message" class="alert success" role="status">{{ message }}</div>
@@ -15,7 +18,7 @@
     <article v-for="e in shown" :key="e.id" class="card">
       <div class="row">
         <div class="grow">
-          <div class="row gap8"><strong>{{ e.title }}</strong>
+          <div class="row gap8"><strong style="font-size:16px">{{ e.title }}</strong>
             <span class="tag" :class="e.scorePublished ? 'success' : 'primary'">{{ state(e) }}</span>
           </div>
           <div class="muted mt8">{{ e.questionCount }} 题 · 满分 {{ e.totalScore }} 分 · 作答 {{ e.duration }} 分钟</div>
@@ -51,6 +54,7 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/api'
@@ -59,6 +63,7 @@ import { draftKey, readDraft, storeDraft } from '@/examDraft'
 import EmptyState from '@/components/EmptyState.vue'
 
 const router = useRouter()
+const query = useRoute().query
 const list = ref([])
 const filter = ref('')
 const error = ref('')
@@ -87,7 +92,7 @@ function state(e) {
   if (e.scorePublished || now.value >= time(e.endAt)) return '已结束'
   return now.value >= time(e.startAt) ? '可作答' : '未开始'
 }
-const shown = computed(() => list.value.filter(e => !filter.value || state(e) === filter.value)
+const shown = computed(() => list.value.filter(e => !query.examId || e.id === Number(query.examId)).filter(e => !filter.value || state(e) === filter.value)
   .sort((a, b) => states.indexOf(state(a)) - states.indexOf(state(b))))
 
 async function load() {

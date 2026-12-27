@@ -1,11 +1,17 @@
 <template>
   <div>
-    <h2 class="page-title">自动组卷</h2>
+    <div class="page-head">
+      <div><h2 class="page-title">自动组卷</h2><div class="muted">已配置 {{ form.typeConfigs.reduce((n,t) => n + Number(t.count),0) }} 题 · 当前分值 {{ sumScore }} / {{ form.totalScore }} 分</div></div>
+      <div class="row">
+        <button @click="showPapers">已有试卷（{{ papers.length }}）</button>
+        <button class="primary" :disabled="solving" @click="solve">{{ solving ? '组卷中…' : currentPaperId ? '重新组卷' : '生成试卷' }}</button>
+      </div>
+    </div>
     <div v-if="error" class="alert error">{{ error }}</div>
     <div v-if="msg" class="alert success">{{ msg }}</div>
 
     <div class="card">
-      <div class="card-title">组卷约束配置</div>
+      <div class="card-title">试卷设置</div>
       <div class="grid-2">
         <div class="field"><label>试卷标题</label><input v-model="form.title" /></div>
         <div class="field">
@@ -39,7 +45,7 @@
             </tr>
           </tbody>
         </table>
-        <button class="small mt8" @click="addType">添加题型</button>
+        <button class="small mt8" :disabled="form.typeConfigs.length >= Object.keys(QUESTION_TYPE_LABEL).length" @click="addType">添加题型</button>
         <div class="muted small mt8">
           题型分值合计：<strong :class="{ 'danger-text': sumScore !== form.totalScore }">{{ sumScore }}</strong>
           / 总分 {{ form.totalScore }}
@@ -102,14 +108,14 @@
       </div>
     </div>
 
-    <div v-if="paper" class="card">
+    <div v-if="paper" id="paper-detail" class="card" style="scroll-margin-top:96px">
       <div class="card-title">
         试卷 #{{ paper.id }} · {{ paper.title }}
         <span class="tag success">总分 {{ paper.totalScore }}</span>
         <span class="tag" :class="paper.integrity.passed ? 'success' : 'danger'">
           完整性检查{{ paper.integrity.passed ? '通过' : '未通过' }}
         </span>
-        <span class="muted small">求解耗时 {{ result.elapsedMs }} ms</span>
+        <span v-if="result.elapsedMs != null" class="muted small">求解耗时 {{ result.elapsedMs }} ms</span>
       </div>
       <div v-if="result.notes && result.notes.length" class="alert info">
         <div v-for="(n, i) in result.notes" :key="i">{{ n }}</div>
@@ -118,19 +124,19 @@
         <div v-for="(p, i) in paper.integrity.problems" :key="i">{{ p }}</div>
       </div>
 
-      <table>
+      <table class="compact">
         <thead>
           <tr><th>题序</th><th>题型</th><th>题干</th><th>分值</th><th>难度</th><th>主知识点</th><th>锁定</th></tr>
         </thead>
         <tbody>
           <tr v-for="q in paper.questions" :key="q.questionId">
-            <td>{{ q.seq }}</td>
-            <td><span class="tag">{{ q.typeLabel }}</span></td>
-            <td style="max-width:360px"><div class="stem small">{{ q.stem }}</div></td>
-            <td><input v-model.number="q.score" type="number" min="1" style="width:70px" @change="recalc" /></td>
-            <td><span class="tag">{{ q.difficultyLabel }}</span></td>
-            <td class="small">{{ q.primaryKpName }}</td>
-            <td>
+            <td data-label="题序">{{ q.seq }}</td>
+            <td data-label="题型"><span class="tag">{{ q.typeLabel }}</span></td>
+            <td data-label="题干" style="max-width:360px"><div class="stem small">{{ q.stem }}</div></td>
+            <td data-label="分值"><input v-model.number="q.score" type="number" min="1" style="width:70px" @change="recalc" /></td>
+            <td data-label="难度"><span class="tag">{{ q.difficultyLabel }}</span></td>
+            <td data-label="主知识点" class="small">{{ q.primaryKpName }}</td>
+            <td data-label="锁定">
               <input type="checkbox" style="width:auto" :checked="q.locked" @change="q.locked = $event.target.checked" />
             </td>
           </tr>
@@ -143,14 +149,15 @@
     </div>
 
     <div class="card">
-      <div class="card-title">已有试卷</div>
-      <table>
+      <div class="card-title" id="papers" style="scroll-margin-top:100px">已有试卷</div>
+      <EmptyState v-if="!papers.length" icon="paper" text="暂无试卷" hint="设置题型与难度后即可生成试卷" />
+      <table class="compact">
         <thead><tr><th>ID</th><th>标题</th><th>总分</th><th>创建时间</th><th class="right">操作</th></tr></thead>
         <tbody>
           <tr v-for="p in papers" :key="p.id">
-            <td>{{ p.id }}</td><td>{{ p.title }}</td><td>{{ p.totalScore }}</td>
-            <td class="small">{{ p.createdAt }}</td>
-            <td class="right"><button class="small" @click="openPaper(p)">查看并微调</button></td>
+            <td data-label="ID">{{ p.id }}</td><td data-label="标题">{{ p.title }}</td><td data-label="总分">{{ p.totalScore }}</td>
+            <td data-label="创建时间" class="small">{{ p.createdAt }}</td>
+            <td data-label="操作" class="right"><button class="small" @click="openPaper(p)">查看并微调</button></td>
           </tr>
         </tbody>
       </table>
@@ -159,7 +166,8 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import api from '@/api'
 import { QUESTION_TYPE_LABEL, DIFFICULTY_LABEL } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
@@ -167,6 +175,7 @@ import EmptyState from '@/components/EmptyState.vue'
 
 const subjects = ref([])
 const kps = ref([])
+const query = useRoute().query
 const papers = ref([])
 const result = ref(null)
 const paper = ref(null)
@@ -196,8 +205,12 @@ const sumDiff = computed(() => Object.values(form.difficultyDist).reduce((a, v) 
 const adjustedScore = computed(() => paper.value
   ? paper.value.questions.reduce((a, q) => a + (Number(q.score) || 0), 0) : 0)
 
+function showPapers() {
+  document.getElementById('papers')?.scrollIntoView()
+}
 function addType() {
-  form.typeConfigs.push({ type: 'SINGLE', count: 1, score: 2 })
+  const type = Object.keys(QUESTION_TYPE_LABEL).find(k => !form.typeConfigs.some(t => t.type === k))
+  if (type) form.typeConfigs.push({ type, count: 1, score: 2 })
 }
 function recalc() { /* 由 adjustedScore 响应式计算 */ }
 
@@ -231,6 +244,8 @@ async function solve() {
       msg.value = `成卷成功，耗时 ${r.solveResult.elapsedMs} ms`
     }
     await loadPapers()
+    await nextTick()
+    document.getElementById('paper-detail')?.scrollIntoView()
   } catch (e) { error.value = e.message } finally { solving.value = false }
 }
 
@@ -252,8 +267,16 @@ async function openPaper(p) {
   try {
     paper.value = await api.get(`/papers/${p.id}`)
     currentPaperId.value = p.id
-    Object.assign(form, paper.value.constraints, { title: paper.value.title, subjectId: paper.value.subjectId })
-    result.value = { feasible: true, elapsedMs: 0, notes: [] }
+    const constraints = paper.value.constraints || {}
+    Object.assign(form, constraints, {
+      kpConfigs: constraints.kpConfigs || [],
+      difficultyDist: constraints.difficultyDist || {},
+      title: paper.value.title,
+      subjectId: paper.value.subjectId
+    })
+    result.value = { feasible: true, notes: [] }
+    await nextTick()
+    document.getElementById('paper-detail')?.scrollIntoView()
   } catch (e) { error.value = e.message }
 }
 
@@ -273,7 +296,9 @@ onMounted(async () => {
     form.subjectId = subjects.value[0]?.id
     kps.value = (await api.get('/knowledge-points')).filter((k) => k.level >= 2)
   } catch (e) { error.value = e.message }
-  loadPapers()
+  await loadPapers()
+  const selected = papers.value.find(p => p.id === Number(query.paperId))
+  if (selected) await openPaper(selected)
 })
 </script>
 

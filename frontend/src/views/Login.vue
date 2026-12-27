@@ -1,13 +1,9 @@
 <template>
   <div class="login-wrap">
     <div class="login-card">
-      <div class="brand">
-        <div class="logo"><Icon name="exam" :size="24" :stroke="1.7" /></div>
-        <div>
-          <h1>基于AI学情诊断与自动组卷的在线考试平台</h1>
-          <p class="muted small">请使用学校分配的账号登录</p>
-        </div>
-      </div>
+      <Brand />
+      <h1>登录工作台</h1>
+      <p class="muted">请使用学校分配的账号登录</p>
 
       <div v-if="error" class="alert error">
         <Icon name="alert" :size="16" /> {{ error }}
@@ -44,6 +40,7 @@
 import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/api'
+import Brand from '@/components/Brand.vue'
 import Icon from '@/components/Icon.vue'
 import { auth } from '@/stores/auth'
 
@@ -97,13 +94,8 @@ async function submit() {
   border: 1px solid var(--border); border-radius: var(--radius-lg);
   padding: 32px 30px; box-shadow: var(--shadow);
 }
-.brand { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 24px; }
-.logo {
-  width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0;
-  background: linear-gradient(145deg, #5a9bf0, #3f7fd8); color: #fff;
-  display: flex; align-items: center; justify-content: center;
-}
-h1 { font-size: 16px; margin: 0 0 3px; line-height: 1.5; font-weight: 600; }
+h1 { font-size: 22px; margin: 24px 0 0; }
+p { margin: 2px 0 22px; }
 .submit { width: 100%; padding: 9px 16px; margin-top: 4px; }
 .demo { margin-top: 24px; border-top: 1px solid var(--border); padding-top: 16px; }
 .demo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
